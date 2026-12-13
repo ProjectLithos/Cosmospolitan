@@ -1,0 +1,5 @@
+#ifndef KMAIN_VERSION_H
+#define KMAIN_VERSION_H
+#define COSMOS_VERSION_STRING "3.0.101"
+#define COSMOS_CODENAME "gen3"
+#endif

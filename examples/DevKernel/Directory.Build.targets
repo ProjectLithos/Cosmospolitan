@@ -1,0 +1,46 @@
+<Project>
+  <!-- Keep existing repository-wide build targets and the v95 patch in order. -->
+  <Import Project="../../Directory.Build.targets" />
+  <Target Name="CosmosSmpPrerequisites95" BeforeTargets="CoreCompile">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpPrerequisites95.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpPrerequisites96" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpPrerequisites95">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpPrerequisites96.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpIdtAudit98" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpPrerequisites96">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpIdtAudit98.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpTssAudit99" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpIdtAudit98">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpTssAudit99.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpTssCommand100" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpTssAudit99">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpTssCommand100.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpIstIsolation102" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpTssCommand100">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpIstVerify102.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpIstLive103" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpIstIsolation102">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpIstLiveCommand103.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpBreakpointCommand104" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpIstLive103">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpBreakpointCommand104.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpExceptionFrameCommand105" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpBreakpointCommand104">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpExceptionFrameCommand105.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpFrameBraces106" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpExceptionFrameCommand105">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\RepairSmpFrameBraces106.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpExceptionRecordCommand107" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpFrameBraces106">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpExceptionRecordCommand107.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpManagedPreflightCommand108" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpExceptionRecordCommand107">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpManagedPreflightCommand108.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpThreadContextCommand109" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpManagedPreflightCommand108">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpThreadContextCommand109.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpParkContextCommand110" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpThreadContextCommand109">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\ApplySmpParkContextCommand110.ps1&quot;" />
+  </Target>
+</Project>

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <!-- The audio tests build streams in AudioFormat and AudioBitDepth,
+             the driver kit's experimental audio vocabulary (COSMOS0003). -->
+        <NoWarn>$(NoWarn);COSMOS0003</NoWarn>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Microsoft.NET.Test.Sdk" />
+      <PackageReference Include="NUnit" />
+      <PackageReference Include="NUnit3TestAdapter" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <ProjectReference Include="..\..\src\Common\Kernel\Cosmos.Kernel.HAL\Cosmos.Kernel.HAL.csproj" />
+      <ProjectReference Include="..\..\src\Common\Userland\System\Cosmos.Kernel.System\Cosmos.Kernel.System.csproj" />
+      <ProjectReference Include="..\..\src\Common\Kernel\Cosmos.Kernel.Core\Cosmos.Kernel.Core.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <Folder Include="Memory\" />
+    </ItemGroup>
+</Project>

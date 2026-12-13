@@ -1,0 +1,38 @@
+<Project>
+  <!-- A child Directory.Build.targets must explicitly retain repository-wide rules. -->
+  <Import Project="..\..\..\..\Directory.Build.targets" />
+  <!-- The updater installs the ZIP before invoking MSBuild. Patch the native
+       source before kernel package content is gathered. Never patch after
+       the package has been created, or DevKernel receives the old code. -->
+  <Target Name="CosmosNativeApIdt97"
+          BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplyNativeApIdt97.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpDescriptorSnapshot99" BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles" DependsOnTargets="CosmosNativeApIdt97">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplySmpDescriptorSnapshot99.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosNativeTss100" BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles" DependsOnTargets="CosmosSmpDescriptorSnapshot99">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplySmpTss100.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpIstLive103" BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles" DependsOnTargets="CosmosNativeTss100">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplySmpIstLive103.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpBpLive104" BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles" DependsOnTargets="CosmosSmpIstLive103">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplySmpBreakpoint104.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpExceptionFrame105" BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles" DependsOnTargets="CosmosSmpBpLive104">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplySmpExceptionFrame105.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpExceptionRecord107" BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles" DependsOnTargets="CosmosSmpExceptionFrame105">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplySmpExceptionRecord107.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpManagedPreflight108" BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles" DependsOnTargets="CosmosSmpExceptionRecord107">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplySmpManagedPreflight108.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpThreadContext109" BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles" DependsOnTargets="CosmosSmpManagedPreflight108">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplySmpThreadContext109.ps1&quot;" />
+  </Target>
+  <Target Name="CosmosSmpParkContext110" BeforeTargets="BeforeBuild;AssignTargetPaths;_GetPackageFiles" DependsOnTargets="CosmosSmpThreadContext109">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\tools\ApplySmpParkContext110.ps1&quot;" />
+  </Target>
+</Project>
