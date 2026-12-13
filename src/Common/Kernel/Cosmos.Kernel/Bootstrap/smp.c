@@ -766,6 +766,10 @@ static uint32_t s_managed_release;
 extern uint32_t __cosmos_smp_current_logical_cpu_id(void);
 extern uint32_t __cosmos_smp_discovered_count(void);
 extern void __cosmos_runtime_set_managed_ready(uint32_t logical);
+extern uint32_t __cosmos_runtime_ap_handoff_preflight(uint32_t source);
+extern uint32_t __cosmos_runtime_ap_prepare_thread_context109(uint32_t source);
+extern uint32_t __cosmos_runtime_ap_handoff_status(uint32_t logical);
+extern uint32_t __cosmos_runtime_ap_thread_context_state109(uint32_t logical);
 
 __attribute__((naked, noreturn))
 static void cosmos_enter_managed_ap(void (*entry)(uint32_t, uintptr_t, uintptr_t),
@@ -794,9 +798,18 @@ void __cosmos_smp_ap_scheduler_ready(uint32_t logical)
 
 uint32_t __cosmos_smp_start_managed(void (*entry)(uint32_t, uintptr_t, uintptr_t))
 {
+    /* Do not publish a callback that native APs could execute without an
+     * actual processor topology. In particular, count - 1 must not wrap. */
+    const uint32_t count = __cosmos_smp_discovered_count();
+    if (entry == 0 || count == 0u || count > COSMOS_SMP_MAX_CPUS)
+        return 0u;
+    if (count == 1u)
+        return 1u; /* BSP-only machine: no AP handoff required. */
+    if (__atomic_load_n(&s_managed_entry, __ATOMIC_ACQUIRE) != 0)
+        return 0u; /* Never overwrite an outstanding request. */
     __asm__ volatile("sidt %0" : "=m"(s_managed_idtr));
     __atomic_store_n(&s_managed_entry, entry, __ATOMIC_RELEASE);
-    uint32_t expected = __cosmos_smp_discovered_count() - 1u;
+    const uint32_t expected = count - 1u;
     for (uint32_t attempt = 0; attempt < 100000000u; ++attempt)
     {
         if (__atomic_load_n(&s_managed_arrived, __ATOMIC_ACQUIRE) == expected)
@@ -806,6 +819,10 @@ uint32_t __cosmos_smp_start_managed(void (*entry)(uint32_t, uintptr_t, uintptr_t
         }
         cosmos_pause();
     }
+    /* A timeout must not leave a stale callback armed. An AP which has
+     * already entered cannot safely be recalled; the managed entry remains
+     * experimental and should not be invoked by the recovery boot path. */
+    __atomic_store_n(&s_managed_entry, 0, __ATOMIC_RELEASE);
     return 0u;
 }
 #endif
@@ -839,10 +856,21 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
             __atomic_load_n(&s_managed_entry, __ATOMIC_ACQUIRE);
         if (entry && gs_ready)
         {
-            uint32_t logical = __cosmos_smp_current_logical_cpu_id();
-            __asm__ volatile("cli; lidt %0" :: "m"(s_managed_idtr) : "memory");
-            cosmos_enter_managed_ap(entry, logical,
-                (uintptr_t)s_managed_ap_stack[logical - 1u], COSMOS_AP_STACK_SIZE);
+            const uint32_t logical = __cosmos_smp_current_logical_cpu_id();
+            const uint32_t count = __cosmos_smp_discovered_count();
+            /* Verify the CPU-local identity and its published native thread
+             * context before indexing the AP stack array or changing IDT.
+             * This is necessary, not sufficient, for safe NativeAOT entry. */
+            if (logical != 0u && logical < count && logical < COSMOS_SMP_MAX_CPUS &&
+                __cosmos_runtime_ap_handoff_preflight(index) == 1u &&
+                __cosmos_runtime_ap_prepare_thread_context109(index) == 1u &&
+                __cosmos_runtime_ap_handoff_status(logical) == 1u &&
+                __cosmos_runtime_ap_thread_context_state109(logical) == 1u)
+            {
+                __asm__ volatile("cli; lidt %0" :: "m"(s_managed_idtr) : "memory");
+                cosmos_enter_managed_ap(entry, logical,
+                    (uintptr_t)s_managed_ap_stack[logical - 1u], COSMOS_AP_STACK_SIZE);
+            }
         }
 #else
         (void)gs_ready;

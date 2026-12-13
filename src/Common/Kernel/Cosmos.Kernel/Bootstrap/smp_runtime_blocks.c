@@ -226,8 +226,20 @@ void __cosmos_runtime_install_bsp_gs(void)
 #endif
 }
 
+uint32_t __cosmos_runtime_ap_handoff_status(uint32_t logical);
+uint32_t __cosmos_runtime_ap_thread_context_state109(uint32_t logical);
+
 void __cosmos_runtime_set_managed_ready(uint32_t logical)
 {
+    /* Reject invalid or unverified APs instead of writing beyond s_blocks.
+     * Only the executing AP may publish readiness. This native check cannot
+     * itself prove GC/thread attachment or permission to enter managed code. */
+    if (__atomic_load_n(&s_prepared, __ATOMIC_ACQUIRE) != 2u ||
+        logical == 0u || logical >= s_block_count ||
+        __cosmos_smp_current_logical_cpu_id() != logical ||
+        __cosmos_runtime_ap_handoff_status(logical) != 1u ||
+        __cosmos_runtime_ap_thread_context_state109(logical) != 1u)
+        return;
     __atomic_store_n(&s_blocks[logical].managed_ready, 1u, __ATOMIC_RELEASE);
 }
 

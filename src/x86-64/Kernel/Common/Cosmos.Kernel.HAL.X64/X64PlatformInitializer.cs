@@ -196,7 +196,13 @@ internal class X64PlatformInitializer : IPlatformInitializer
 
     public uint GetCpuCount()
     {
-        return SmpHardwareDiagnostics.DiscoveredCount;
+        // Safety recovery: the native APs are discoverable, but they are not
+        // attached to NativeAOT's managed threading/GC runtime. Reporting them
+        // as managed scheduler CPUs before that attachment is complete makes
+        // the bootstrap invoke an unsafe AP callback before the shell starts.
+        // Do not conflate the discovered native count with managed-ready CPUs.
+        // Native SMP diagnostics still report all discovered processors.
+        return 1u;
     }
 
     public void StartSchedulerTimer(uint quantumMs)
@@ -209,6 +215,10 @@ internal class X64PlatformInitializer : IPlatformInitializer
         Serial.WriteString("[X64HAL] Starting LAPIC timer for scheduling...\n");
         using var interrupts = InternalCpu.DisableInterruptsScope();
         LocalApic.StartPeriodicTimer(quantumMs);
+        // Do not enter the experimental native-to-managed AP trampoline while
+        // only the BSP has a safely attached managed runtime. In particular,
+        // do not pass DiscoveredCount here: that caused the pre-shell crash.
+        Serial.WriteString("[SMP] WARN: native APs remain online; managed AP scheduling disabled pending safe NativeAOT attachment.\n");
         LocalApic.StartSecondaryProcessors(GetCpuCount());
     }
 }
