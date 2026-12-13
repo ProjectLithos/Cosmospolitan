@@ -135,7 +135,6 @@ internal static unsafe partial class libSystemNative
             SchedulerThread thread = new SchedulerThread
             {
                 Id = SchedulerManager.AllocateThreadId(),
-                CpuId = 0,
                 State = SchedulerThreadState.Created,
                 Flags = SchedulerThreadFlags.Managed,
                 // CoreLib's handle in `parameter` lives only until the thread
@@ -152,8 +151,9 @@ internal static unsafe partial class libSystemNative
             // ARM64: no code selector needed, use 0.
             thread.InitializeStack(entryPoint, 0, (nuint)parameter, size);
 #endif
-            SchedulerManager.CreateThread(0, thread);
-            SchedulerManager.ReadyThread(0, thread);
+            thread.CpuId = SchedulerManager.SelectCpu(thread, SchedulerManager.GetCurrentCpuId());
+            SchedulerManager.CreateThread(thread.CpuId, thread);
+            SchedulerManager.ReadyThread(thread.CpuId, thread);
 
             Serial.WriteString("[libSystemNative] Thread ");
             Serial.WriteNumber(thread.Id);

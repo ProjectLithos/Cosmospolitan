@@ -158,11 +158,8 @@ internal static unsafe partial class GarbageCollector
             return;
         }
 
-        // ScanStackRoots never passes the current thread, so a thread still marked Running here is
-        // another CPU's: the idle thread of an application processor, which Cosmos does not start
-        // yet. It never ran, so it has no saved context and no stack. Scanning it from this CPU's
-        // stack pointer up to BootStack.Top read, on a multi-core machine, whatever memory lies
-        // between the collecting thread's stack and the boot stack.
+        // A running peer's stack is stable only after it acknowledges this
+        // collection and publishes the interrupted register frame.
         if (thread.State == SchedulerThreadState.Running && !ManagedGcWorldStop.IsStopped(thread.CpuId))
         {
             return;

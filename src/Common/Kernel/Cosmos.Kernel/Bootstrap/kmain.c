@@ -6,6 +6,7 @@ extern uint32_t __cosmos_runtime_prepare_cpu_blocks(void);
 extern uint32_t __cosmos_runtime_validate_cpu_blocks(void);
 extern uint32_t __cosmos_runtime_refresh_native_online(void);
 extern uint32_t __cosmos_runtime_current_cpu_block_verified(void);
+extern void __cosmos_runtime_install_bsp_gs(void);
 
 int g_cpuFeatures = 0;
 static uintptr_t g_bootStackTop = 0;
@@ -53,12 +54,7 @@ void kmain()
         __cosmos_serial_write("[KMAIN]   - WARNING: RSDP not found!\n");
     }
 
-    __cosmos_serial_write("\n[KMAIN] Phase 3: Managed kernel initialization\n");
-    RhpRegisterOsModule(__kernel_start);
-    __managed__Startup();
-
-    /* APs remain native mailbox workers. This boot integration verifies
-     * identity but never invokes managed startup on another CPU. */
+    /* Discover APs before managed scheduler initialization. */
     __cosmos_serial_write("[KMAIN] Phase 3b: Starting native application processors\n");
     __cosmos_smp_start();
     __cosmos_serial_write("[KMAIN] SMP CPUs discovered: ");
@@ -83,7 +79,12 @@ void kmain()
     __cosmos_serial_write_hex_u64((uint64_t)validated);
     __cosmos_serial_write(", online snapshot=");
     __cosmos_serial_write_hex_u64((uint64_t)__cosmos_runtime_refresh_native_online());
-    __cosmos_serial_write("; managed AP execution DISABLED\n");
+    __cosmos_serial_write("\n");
+
+    __cosmos_runtime_install_bsp_gs();
+    __cosmos_serial_write("\n[KMAIN] Phase 3: Managed kernel initialization\n");
+    RhpRegisterOsModule(__kernel_start);
+    __managed__Startup();
 
     __cosmos_serial_write("\n[KMAIN] Phase 4: User kernel\n");
     int argc;

@@ -131,6 +131,7 @@ internal static unsafe partial class GarbageCollector
     /// <param name="ac">The allocation context to return.</param>
     public static void ReturnAllocContext(ref AllocContext ac)
     {
+        using var heapLock = s_heapLock.AcquireIrqSafe();
         StampUnusedTlab(ref ac);
     }
 

@@ -35,8 +35,8 @@ internal unsafe struct ThreadContext
     public ulong CpuFlags;
     public ulong Cr2;
 
-    // Temp storage (skipped during restore with add rsp, 32)
-    public ulong TempRcx;
+    // MXCSR is stored in the low 32 bits of this slot.
+    public ulong Mxcsr;
 
     // CPU interrupt frame / Thread entry point setup
     // For resumed threads: RIP, CS, RFLAGS come from iretq
@@ -68,7 +68,7 @@ internal unsafe struct ThreadContext
         Interrupt = 0;
         CpuFlags = 0;
         Cr2 = 0;
-        TempRcx = 0;
+        Mxcsr = 0x1F80;
 
         // Set up entry point and flags
         Rip = entryPoint;

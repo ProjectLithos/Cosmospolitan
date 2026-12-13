@@ -454,35 +454,35 @@ internal static unsafe partial class GarbageCollector
             SignalPendingFinalizers();
         }
 
-        // The whole allocation must be atomic with respect to interrupts: IRQ
-        // handlers (scheduler tick, input) allocate too, and an interleaved
-        // refill or bump on the same AllocContext leaves AllocPtr/AllocLimit
-        // from different TLABs — overlapping objects and AllocPtr past
-        // AllocLimit (seen as delta=104 in #382 debugging). RefillAllocContext
-        // and Collect already disable interrupts internally; the scope nests
-        // via saved flags.
-        // The header is stored inside the scope too: until its MethodTable is
-        // set the object is a zeroed block, which a collection run by another
-        // thread (after a tick preempts this one) neither marks nor walks as an
-        // object, so the sweep folds it into a free run and a later allocation
-        // overlaps it. An array's Length must be in place as well, or the heap
-        // walk sizes it as an empty array.
-        using (InternalCpu.DisableInterruptsScope())
+        bool canCollect = InternalCpu.InterruptsEnabled || SchedulerManager.CpuCount <= 1;
+        GCObject* result = TryAllocateObject(size, pMT, length, flags);
+        if (result == null && canCollect)
         {
-            GCObject* result = AllocObjectCore(size, flags);
-            if (result != null)
-            {
-                result->MethodTable = pMT;
-                if (pMT->HasComponentSize)
-                {
-                    result->Length = length;
-                }
+            Collect();
+            result = TryAllocateObject(size, pMT, length, flags);
+        }
 
-                RegisterNewObject(result, flags);
+        return result;
+    }
+
+    private static Scheduler.SpinLock s_heapLock;
+
+    private static GCObject* TryAllocateObject(nint size, MethodTable* pMT, int length, GC_ALLOC_FLAGS flags)
+    {
+        using var heapLock = s_heapLock.AcquireIrqSafe();
+        GCObject* result = AllocObjectCore(size, flags);
+        if (result != null)
+        {
+            result->MethodTable = pMT;
+            if (pMT->HasComponentSize)
+            {
+                result->Length = length;
             }
 
-            return result;
+            RegisterNewObject(result, flags);
         }
+
+        return result;
     }
 
     private static GCObject* AllocObjectCore(nint size, GC_ALLOC_FLAGS flags)
@@ -528,21 +528,6 @@ internal static unsafe partial class GarbageCollector
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static GCObject* AllocObjectSlow(ref AllocContext ac, uint allocSize)
     {
-        if (RefillAllocContext(ref ac, allocSize))
-        {
-            byte* result = ac.AllocPtr;
-            ac.AllocPtr += allocSize;
-            ac.AllocBytes += allocSize;
-            s_totalAllocatedBytes += allocSize;
-            return (GCObject*)result;
-        }
-
-        // Last resort: collect and retry
-        Collect();
-
-        // Re-acquire ref after Collect (ReturnAllAllocContexts resets them)
-        ac = ref GetCurrentAllocContext();
-
         if (RefillAllocContext(ref ac, allocSize))
         {
             byte* result = ac.AllocPtr;

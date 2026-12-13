@@ -257,7 +257,10 @@ public static class SchedulerManager
         var state = s_cpuStates[cpuId];
         state.IdleThread = idleThread;
         state.CurrentThread = idleThread;
-        RegisterThread(idleThread);
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            RegisterThread(idleThread);
+        }
     }
 
     /// <summary>
@@ -500,7 +503,7 @@ public static class SchedulerManager
     /// wins, and the thread it displaced runs unregistered with a stack the
     /// GC never scans.
     /// </summary>
-    internal static void RegisterThread(SchedulerThread thread)
+    private static void RegisterThread(SchedulerThread thread)
     {
         if (s_allThreads is null)
         {
@@ -538,7 +541,7 @@ public static class SchedulerManager
     /// <summary>
     /// Unregisters a thread from the global registry. Called during thread exit.
     /// </summary>
-    internal static void UnregisterThread(SchedulerThread thread)
+    private static void UnregisterThread(SchedulerThread thread)
     {
         if (s_allThreads is null)
         {
@@ -595,9 +598,9 @@ public static class SchedulerManager
         ThrowIfSchedulerNotSet();
 
         Serial.WriteString("[SCHED] CreateThread: entering\n");
-        RegisterThread(thread);
-        using (InternalCpu.DisableInterruptsScope())
+        using (s_globalLock.AcquireIrqSafe())
         {
+            RegisterThread(thread);
             var state = s_cpuStates[cpuId];
             s_currentScheduler.OnThreadCreate(state, thread);
         }
@@ -610,41 +613,46 @@ public static class SchedulerManager
         ThrowIfCpuStateNotInitialized();
         ThrowIfSchedulerNotSet();
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (s_globalLock.AcquireIrqSafe())
         {
-            PerCpuState state = s_cpuStates[cpuId];
-
-            // A wake for a thread that is already runnable does nothing: a
-            // Ready thread is queued and a Running one is on its CPU, and
-            // the run queue must never hold a thread twice (see
-            // ScheduleFromInterrupt for what a second entry does).
-            if (thread.State == SchedulerThreadState.Ready || thread.State == SchedulerThreadState.Running)
-            {
-                return;
-            }
-
-            // The hook runs before the state changes, so the policy sees what
-            // the thread is waking from (Blocked, Sleeping, or Created for a
-            // first start), the same order MarkSleeping keeps for
-            // OnThreadBlocked. Interrupts are masked, so nothing observes the
-            // thread queued but not yet Ready.
-            s_currentScheduler.OnThreadReady(state, thread);
-
-            // Only set to Ready if not a new thread (Created).
-            // New threads stay Created until they actually start running.
-            // This allows ScheduleFromInterrupt to detect first-time execution.
-            if (thread.State != SchedulerThreadState.Created)
-            {
-                thread.State = SchedulerThreadState.Ready;
-            }
-
-            // Ask the next hardware-IRQ exit to reschedule: when this wake
-            // comes from an ISR (InterruptEvent.Signal), the woken thread
-            // would otherwise sit in the run queue until the next timer tick.
-            // No per-wake log here: this runs with interrupts masked, often
-            // from an ISR, and each polled UART byte would stall every IRQ.
-            state._needReschedule = true;
+            ReadyThreadLocked(cpuId, thread);
         }
+    }
+
+    private static void ReadyThreadLocked(uint cpuId, SchedulerThread thread)
+    {
+        PerCpuState state = s_cpuStates![cpuId];
+
+        // A wake for a thread that is already runnable does nothing: a
+        // Ready thread is queued and a Running one is on its CPU, and
+        // the run queue must never hold a thread twice (see
+        // ScheduleFromInterrupt for what a second entry does).
+        if (thread.State is SchedulerThreadState.Ready or SchedulerThreadState.Running or SchedulerThreadState.Dead)
+        {
+            return;
+        }
+
+        // The hook runs before the state changes, so the policy sees what
+        // the thread is waking from (Blocked, Sleeping, or Created for a
+        // first start), the same order MarkSleeping keeps for
+        // OnThreadBlocked. Interrupts are masked, so nothing observes the
+        // thread queued but not yet Ready.
+        s_currentScheduler!.OnThreadReady(state, thread);
+
+        // Only set to Ready if not a new thread (Created).
+        // New threads stay Created until they actually start running.
+        // This allows ScheduleFromInterrupt to detect first-time execution.
+        if (thread.State != SchedulerThreadState.Created)
+        {
+            thread.State = SchedulerThreadState.Ready;
+        }
+
+        // Ask the next hardware-IRQ exit to reschedule: when this wake
+        // comes from an ISR (InterruptEvent.Signal), the woken thread
+        // would otherwise sit in the run queue until the next timer tick.
+        // No per-wake log here: this runs with interrupts masked, often
+        // from an ISR, and each polled UART byte would stall every IRQ.
+        state._needReschedule = true;
     }
 
     internal static void BlockThread(uint cpuId, SchedulerThread thread)
@@ -652,7 +660,7 @@ public static class SchedulerManager
         ThrowIfCpuStateNotInitialized();
         ThrowIfSchedulerNotSet();
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (s_globalLock.AcquireIrqSafe())
         {
             PerCpuState state = s_cpuStates[cpuId];
 
@@ -713,7 +721,7 @@ public static class SchedulerManager
         Serial.WriteNumber(thread.Id);
         Serial.WriteString("\n");
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (s_globalLock.AcquireIrqSafe())
         {
             PerCpuState state = s_cpuStates[cpuId];
 
@@ -873,7 +881,7 @@ public static class SchedulerManager
         ThrowIfCpuStateNotInitialized();
         ThrowIfSchedulerNotSet();
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (s_globalLock.AcquireIrqSafe())
         {
             PerCpuState cpuState = s_cpuStates[cpuId];
 
@@ -995,6 +1003,7 @@ public static class SchedulerManager
     {
         ThrowIfSchedulerNotSet();
 
+        using var schedulerLock = s_globalLock.AcquireIrqSafe();
         return s_currentScheduler.SelectCpu(thread, currentCpu, s_cpuCount);
     }
 
@@ -1082,7 +1091,7 @@ public static class SchedulerManager
         // Refresh the debug-live snapshot every 10 ticks (~100ms at 100Hz)
         // so the host-side QMP poller sees fresh thread state without
         // pausing the kernel.
-        if ((tick % SnapshotRefreshTickInterval) == 0)
+        if (cpuId == 0 && (tick % SnapshotRefreshTickInterval) == 0)
         {
             Runtime.DebugLiveSnapshot.Update();
             Runtime.DebugLiveGCSnapshot.Update();
@@ -1116,15 +1125,17 @@ public static class SchedulerManager
 
         // Expired sleepers must be readied even if this CPU currently has no
         // running thread. The wake requests a reschedule on interrupt exit.
-        CheckSleepingThreads();
-
-        if (state.CurrentThread is null)
+        bool needsReschedule;
+        using (s_globalLock.AcquireIrqSafe())
         {
-            return;
-        }
+            if (cpuId == 0)
+            {
+                CheckSleepingThreads();
+            }
 
-        // Update timing and check if preemption needed
-        bool needsReschedule = s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);
+            needsReschedule = state.CurrentThread is not null &&
+                s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);
+        }
 
         if (needsReschedule)
         {
@@ -1161,7 +1172,7 @@ public static class SchedulerManager
                 // same reason as ReadyThread: this is the timer ISR, with
                 // interrupts masked.
                 thread.WakeupTime = 0;
-                ReadyThread(thread.CpuId, thread);
+                ReadyThreadLocked(thread.CpuId, thread);
             }
         }
     }
@@ -1186,12 +1197,10 @@ public static class SchedulerManager
         }
 
         PerCpuState state = s_cpuStates[cpuId];
-        if (!state._needReschedule)
+        if (!Interlocked.Exchange(ref state._needReschedule, false))
         {
             return;
         }
-
-        state._needReschedule = false;
 
         if (ContextSwitchNative.GetContextSwitchSp() != 0)
         {
@@ -1225,7 +1234,7 @@ public static class SchedulerManager
 
         PerCpuState state = s_cpuStates[cpuId];
 
-        // No lock needed - interrupts are already disabled in interrupt context
+        using var schedulerLock = s_globalLock.AcquireIrqSafe();
         SchedulerThread? prev = state.CurrentThread;
         SchedulerThread? next = s_currentScheduler.PickNext(state) ?? state.IdleThread;
 

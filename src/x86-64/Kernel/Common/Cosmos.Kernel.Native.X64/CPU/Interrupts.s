@@ -290,16 +290,22 @@ _native_x64_test_int32:
 // Sets the target SP for context switch. Called from managed code
 // during timer interrupt to request a context switch.
 // rdi = new RSP to switch to (pointing to saved context)
+// Offsets in the CPU block installed by smp_runtime_blocks.c.
+.equ CPU_SWITCH_RSP, 40
+.equ CPU_SWITCH_NEW_THREAD, 48
+.equ CPU_RESTORE_NEW_THREAD, 56
+.equ CPU_IRQ_ERROR_CODE, 64
+
 .global _native_set_context_switch_sp
 _native_set_context_switch_sp:
-    mov [rip + _context_switch_target_rsp], rdi
+    mov gs:[CPU_SWITCH_RSP], rdi
     ret
 
 // nuint _native_get_context_switch_sp()
 // Gets the current context switch target SP (for debugging)
 .global _native_get_context_switch_sp
 _native_get_context_switch_sp:
-    mov rax, [rip + _context_switch_target_rsp]
+    mov rax, gs:[CPU_SWITCH_RSP]
     ret
 
 // nuint _native_get_sp()
@@ -315,7 +321,7 @@ _native_get_sp:
 // that exception; a nested error-code exception overwrites it.
 .global _native_x64_get_last_error_code
 _native_x64_get_last_error_code:
-    mov rax, [rip + _irq_last_error_code]
+    mov rax, gs:[CPU_IRQ_ERROR_CODE]
     ret
 
 // void _native_set_context_switch_new_thread(int isNew)
@@ -323,27 +329,8 @@ _native_x64_get_last_error_code:
 // rdi = isNew flag
 .global _native_set_context_switch_new_thread
 _native_set_context_switch_new_thread:
-    mov [rip + _context_switch_is_new_thread], rdi
+    mov gs:[CPU_SWITCH_NEW_THREAD], rdi
     ret
-
-.bss
-// Per-CPU context switch target RSP (0 = no switch, non-zero = switch to this RSP)
-// For SMP, this would be per-CPU, but for now single-CPU
-.global _context_switch_target_rsp
-_context_switch_target_rsp: .zero 8
-
-// Flag indicating if the target thread is NEW (1) or RESUMED (0)
-// NEW threads need RSP loaded from context, RESUMED threads use iretq
-.global _context_switch_is_new_thread
-_context_switch_is_new_thread: .zero 8
-
-// Temporary storage for is_new_thread flag during restore
-// Used to avoid destroying RAX when checking if this is a new thread
-_temp_is_new_thread: .zero 8
-
-// Error code stashed by the error-code exception stubs before they unify
-// the stack frame with the no-error-code vectors
-_irq_last_error_code: .zero 8
 
 .data
 _native_x64_irq_table:
@@ -628,7 +615,7 @@ irq\n\()_stub:
     // and the 16-byte alignment of the __managed__irq call depend on a
     // uniform frame. (Leaving the extra qword put RSP 8 bytes off; the first
     // movaps in managed code then raised #GP, recursing to a triple fault.)
-    pop qword ptr [rip + _irq_last_error_code]
+    pop qword ptr gs:[CPU_IRQ_ERROR_CODE]
     .endif
     // === SAVE CONTEXT ===
     // CPU pushes: RIP, CS, RFLAGS (and RSP, SS if privilege change)
@@ -745,41 +732,35 @@ irq\n\()_stub:
     movdqu [rsp + 224], xmm14
     movdqu [rsp + 240], xmm15
 
+    stmxcsr [rsp + 400]
+
     // === CALL HANDLER ===
+    mov rbx, rsp
     lea rdi, [rsp + 256]
+    and rsp, -16
+    cld
     call __managed__irq
+    mov rsp, rbx
 
     // === CHECK FOR CONTEXT SWITCH ===
-    mov rax, [rip + _context_switch_target_rsp]
+    mov qword ptr gs:[CPU_RESTORE_NEW_THREAD], 0
+    mov rax, gs:[CPU_SWITCH_RSP]
     test rax, rax
     jz .Lrestore\n
 
     // Switch to new context - clear flags and switch stack
     xor rcx, rcx
-    mov [rip + _context_switch_target_rsp], rcx
+    mov gs:[CPU_SWITCH_RSP], rcx
 
     // Save the is_new_thread flag before clearing (we need it after restore)
-    mov rdx, [rip + _context_switch_is_new_thread]
-    mov [rip + _context_switch_is_new_thread], rcx
+    mov rdx, gs:[CPU_SWITCH_NEW_THREAD]
+    mov gs:[CPU_SWITCH_NEW_THREAD], rcx
 
-    // Switch stack
+    mov gs:[CPU_RESTORE_NEW_THREAD], rdx
     mov rsp, rax
 
-    // Store flag in a location we can read after GPR restore
-    // Use the TempRcx slot in the context (offset 400 from start, or after GPRs+info)
-    // After XMM restore: rsp points to GPRs
-    // GPRs = 120 bytes, then info section starts
-    // Interrupt(8) + CpuFlags(8) + Cr2(8) + TempRcx(8)
-    // So TempRcx is at offset 256 + 120 + 24 = 400 from original RSP
-    // Or from current RSP (pointing to XMM): 120 + 24 = 144 bytes after XMM area
-    mov [rsp + 256 + 120 + 24], rdx  // Store in TempRcx slot
-
 .Lrestore\n:
-    // === RESTORE CONTEXT (single path for all cases) ===
-    // First, read TempRcx BEFORE restoring GPRs (so we don't destroy RAX)
-    // TempRcx is at: XMM(256) + GPRs(120) + interrupt(8) + cpuflags(8) + cr2(8) = offset 400
-    mov rax, [rsp + 256 + 120 + 24]  // Read TempRcx (is_new_thread flag)
-    mov [rip + _temp_is_new_thread], rax  // Save it in a global variable
+    ldmxcsr [rsp + 400]
 
     // Restore XMM
     movdqu xmm0, [rsp + 0]
@@ -823,7 +804,7 @@ irq\n\()_stub:
     // === EXIT PATH ===
     // Stack now: RIP, CS, RFLAGS, [RSP, SS if privilege change]
     // Check saved flag for new thread
-    cmp qword ptr [rip + _temp_is_new_thread], 0
+    cmp qword ptr gs:[CPU_RESTORE_NEW_THREAD], 0
     jnz .Lnew_thread\n
 
     // RESUMED thread or normal return - use iretq

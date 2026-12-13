@@ -1,6 +1,6 @@
 <Project>
-  <!-- Register the SMP System facade before PublicAPI analyzer compilation. -->
-  <Target Name="CosmosRegisterSmpSystemApi" BeforeTargets="CoreCompile" Condition="'$(OS)' == 'Windows_NT'">
-    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\..\tools\RegisterCosmosSmpPublicApi.ps1&quot; -ProjectDirectory &quot;$(MSBuildProjectDirectory)&quot;" />
-  </Target>
+  <!-- Preserve the repository-wide build rules. Public API declarations and
+       API baselines are versioned input files, not build-time generated edits.
+       RegisterCosmosSmpPublicApi.ps1 is a historical migration tool. -->
+  <Import Project="..\..\..\..\..\Directory.Build.targets" />
 </Project>

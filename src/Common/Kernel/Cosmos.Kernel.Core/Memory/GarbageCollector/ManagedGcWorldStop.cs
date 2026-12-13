@@ -46,7 +46,7 @@ internal static unsafe class ManagedGcWorldStop
 
         PerCpuState? state = SchedulerManager.GetCpuState(cpuId);
         SchedulerThread? current = state?.CurrentThread;
-        if (current is null || current.StackBase == 0 || current.StackSize == 0)
+        if (current is null || (current.StackBase == 0 && !(cpuId == 0 && current.IsIdle)))
         {
             // Do not ACK: the collector cannot safely walk this stack yet.
             // The initiating CPU times out instead of sweeping unsafely.

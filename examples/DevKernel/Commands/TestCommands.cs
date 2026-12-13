@@ -46,8 +46,7 @@ internal static class TestCommands
     // The SMP probe uses independently observable worker progress. These
     // counters are never used as proof of CPU affinity by themselves.
     private static int s_smpStop;
-    private static readonly int[] s_smpProgress = new int[4];
-    private const int SmpWorkerCount = 4;
+    private static int[] s_smpProgress = Array.Empty<int>();
     private const uint SmpObservationMs = 1200;
     private const uint SmpShutdownMs = 200;
     private static int s_running;
@@ -131,8 +130,9 @@ internal static class TestCommands
         new("smp-softirq", GroupKernel, "AP-local software interrupt handler with hardware identity and IRETQ", SmpSoftwareInterrupt, extended: true),
         new("smp-ipi", GroupKernel, "Opt-in targeted x2APIC interrupt delivery on native APs", SmpIpi, extended: true),
         new("smp-affinity", GroupKernel, "Target each native AP and verify work and CPU affinity", SmpAffinity, extended: true),
-        new("smp-topology", GroupKernel, "Four *online scheduler* CPUs (not QEMU configuration)", SmpTopology),
-        new("smp-execute", GroupKernel, "Run four worker threads and verify CPU-time on four separate CPUs", SmpExecute, extended: true),
+        new("smp-identities", GroupKernel, "Discovered CPUs have distinct APIC identities and online APs have started", SmpIdentities),
+        new("smp-topology", GroupKernel, "Managed scheduler CPUs match discovered online CPUs", SmpTopology),
+        new("smp-execute", GroupKernel, "Run managed workers and verify CPU-time on each discovered CPU", SmpExecute, extended: true),
         new("threads", GroupKernel, "A managed thread executes its callback", ThreadDispatch),
         new("timer", GroupKernel, "Kernel timer delivers a callback", TimerCallback),
         new("drivers", GroupHardware, "Driver kit is started with registered drivers", DriverState),
@@ -599,9 +599,13 @@ internal static class TestCommands
         uint online = SmpHardwareDiagnostics.OnlineCount;
         WriteLine("[SMP] Limine discovered=" + count + " online native=" + online
             + " managed scheduler=" + SchedulerDiagnostics.CpuCount);
-        if (count < 4 || online < 4)
+        if (count == 0 || online != count)
         {
-            return Result.Fail("Only " + online + " native CPUs online; four are required");
+            return Result.Fail("native topology mismatch: discovered=" + count + ", online=" + online);
+        }
+        if (count == 1)
+        {
+            return Result.Pass("single native CPU detected; no application processors to probe");
         }
 
         ulong epoch = SmpHardwareDiagnostics.BeginProbe();
@@ -635,10 +639,12 @@ internal static class TestCommands
     private static Result SmpAffinity()
     {
         uint count = SmpHardwareDiagnostics.DiscoveredCount;
-        if (count < 4 || SmpHardwareDiagnostics.OnlineCount != count)
+        if (count == 0 || SmpHardwareDiagnostics.OnlineCount != count)
         {
-            return Result.Fail("Requires four discovered and online native processors");
+            return Result.Fail("native topology mismatch: discovered=" + count
+                + ", online=" + SmpHardwareDiagnostics.OnlineCount);
         }
+        if (count == 1) { return Result.Skip("single native CPU; no AP affinity to verify"); }
         uint bsp = SmpHardwareDiagnostics.BootstrapCpuIndex;
         int passed = 0;
         for (uint cpu = 0; cpu < count; cpu++)
@@ -676,10 +682,12 @@ internal static class TestCommands
     {
         uint count = SmpHardwareDiagnostics.DiscoveredCount;
         uint bsp = SmpHardwareDiagnostics.BootstrapCpuIndex;
-        if (count < 2 || SmpHardwareDiagnostics.OnlineCount != count)
+        if (count == 0 || SmpHardwareDiagnostics.OnlineCount != count)
         {
-            return Result.Fail("native CPUs are not all online");
+            return Result.Fail("native CPUs are not all online (discovered=" + count
+                + ", online=" + SmpHardwareDiagnostics.OnlineCount + ")");
         }
+        if (count == 1) { return Result.Skip("single native CPU; no AP mailbox to verify"); }
         ulong[] epochs = new ulong[(int)count];
         ulong[] previousJobs = new ulong[(int)count];
         for (uint cpu = 0; cpu < count; cpu++)
@@ -719,9 +727,13 @@ internal static class TestCommands
 
     private static Result SmpAtomic()
     {
+        if (SmpHardwareDiagnostics.DiscoveredCount == 1)
+        {
+            return Result.Skip("single native CPU; no AP atomic contention to verify");
+        }
         if (SmpHardwareDiagnostics.OnlineCount < 2)
         {
-            return Result.Fail("no secondary native processors online");
+            return Result.Fail("secondary native processors are not online");
         }
         return Result.Check(SmpCommands.AtomicTest(), "AP shared-memory increments and identity");
     }
@@ -753,11 +765,59 @@ internal static class TestCommands
         return Result.Check(SmpCommands.InterruptDelivery(), "native AP interrupt handler confirmed targeted delivery");
     }
 
+    /// <summary>
+    /// Validate discovery identity independently of managed scheduling. A
+    /// processor count alone cannot establish that each record is a distinct
+    /// physical or virtual CPU; check native LAPIC IDs and AP startup.
+    /// </summary>
+    private static Result SmpIdentities()
+    {
+        uint count = SmpHardwareDiagnostics.DiscoveredCount;
+        uint online = SmpHardwareDiagnostics.OnlineCount;
+        uint bsp = SmpHardwareDiagnostics.BootstrapCpuIndex;
+        if (count == 0 || bsp >= count)
+        {
+            return Result.Fail("invalid native CPU discovery or bootstrap CPU index");
+        }
+        if (online != count)
+        {
+            return Result.Fail("native CPUs discovered=" + count + ", online=" + online);
+        }
+        if (count > 256)
+        {
+            return Result.Skip("more than 256 CPUs; bounded identity audit limit");
+        }
+        for (uint cpu = 0; cpu < count; cpu++)
+        {
+            if (cpu != bsp && !SmpHardwareDiagnostics.HasStarted(cpu))
+            {
+                return Result.Fail("native AP " + cpu + " has not started");
+            }
+            for (uint earlier = 0; earlier < cpu; earlier++)
+            {
+                if (SmpHardwareDiagnostics.ApicId(cpu) == SmpHardwareDiagnostics.ApicId(earlier))
+                {
+                    return Result.Fail("duplicate APIC identity on CPU " + earlier + " and " + cpu);
+                }
+            }
+        }
+        return Result.Pass("distinct APIC identities=" + count + "; native processors online=" + online
+            + "; managed execution not implied");
+    }
+
     private static Result SmpTopology()
     {
         if (!SchedulerDiagnostics.IsInitialized) { return Result.Skip("scheduler not initialized"); }
-        uint count = SchedulerDiagnostics.CpuCount;
-        return Result.Check(count >= 4, "CPUs reported=" + count + " (requires four)");
+        uint discovered = SmpHardwareDiagnostics.DiscoveredCount;
+        uint nativeOnline = SmpHardwareDiagnostics.OnlineCount;
+        uint managedOnline = SchedulerDiagnostics.CpuCount;
+        if (discovered == 0 || nativeOnline != discovered)
+        {
+            return Result.Fail("native CPUs discovered=" + discovered + ", online=" + nativeOnline);
+        }
+        return Result.Check(managedOnline == discovered,
+            "managed scheduler CPUs=" + managedOnline + ", native discovered=" + discovered
+            + ", native online=" + nativeOnline);
     }
 
     /// <summary>
@@ -765,7 +825,7 @@ internal static class TestCommands
     /// provided by QEMU. A worker can be scheduled on one CPU while four
     /// virtual CPUs exist, so progress alone is not sufficient evidence.
     /// The scheduler's per-thread CPU assignments and charged runtime must
-    /// demonstrate work on *each* of CPU 0..3 for this to pass.
+    /// demonstrate work on every detected online CPU for this to pass.
     /// </summary>
     private static Result SmpExecute()
     {
@@ -775,6 +835,23 @@ internal static class TestCommands
         }
 
         uint online = SchedulerDiagnostics.CpuCount;
+        uint discovered = SmpHardwareDiagnostics.DiscoveredCount;
+        uint nativeOnline = SmpHardwareDiagnostics.OnlineCount;
+        if (online == 0 || discovered == 0 || nativeOnline != discovered)
+        {
+            return Result.Fail("invalid topology: discovered=" + discovered
+                + ", native online=" + nativeOnline + ", managed online=" + online);
+        }
+        if (online != discovered)
+        {
+            return Result.Fail("managed CPUs=" + online + " but discovered CPUs=" + discovered
+                + "; managed AP scheduling is not enabled on every CPU");
+        }
+        if (online > 256)
+        {
+            return Result.Skip("more than 256 CPUs; bounded managed-worker probe limit");
+        }
+        int workerCount = (int)online;
         // Preserve the highest registered kernel thread ID before starting
         // the workers. New managed worker threads are distinguished from
         // long-running driver and shell service threads by this watermark.
@@ -788,19 +865,18 @@ internal static class TestCommands
             }
         }
 
+        // Each processor receives a worker; no QEMU-specific fixed count.
+        // This test is not re-entrant (the test harness serializes cases).
+        s_smpProgress = new int[workerCount];
         Interlocked.Exchange(ref s_smpStop, 0);
-        for (int i = 0; i < SmpWorkerCount; i++)
-        {
-            Volatile.Write(ref s_smpProgress[i], 0);
-        }
 
         // These are real System.Threading.Thread workers. No host process or
         // synthetic counter increments on behalf of an unstarted processor.
         int started = 0;
-        uint activeMask = 0;
+        bool[] observedCpuTime = new bool[workerCount];
         try
         {
-            for (int i = 0; i < SmpWorkerCount; i++)
+            for (int i = 0; i < workerCount; i++)
             {
                 int workerIndex = i;
                 Thread worker = new(() => SmpWorker(workerIndex));
@@ -813,7 +889,7 @@ internal static class TestCommands
             TimerManager.Wait(SmpObservationMs);
 
             int totalProgress = 0;
-            for (int i = 0; i < SmpWorkerCount; i++)
+            for (int i = 0; i < workerCount; i++)
             {
                 int count = Volatile.Read(ref s_smpProgress[i]);
                 totalProgress += count;
@@ -834,33 +910,33 @@ internal static class TestCommands
                 // A merely allocated per-CPU state does not pass. The
                 // scheduler must have charged nonzero execution time to
                 // a newly created test worker on the corresponding CPU.
-                if (info.CpuId < SmpWorkerCount && info.TotalRuntimeNs > 0)
+                if (info.CpuId < online && info.TotalRuntimeNs > 0)
                 {
-                    activeMask |= (uint)(1 << (int)info.CpuId);
+                    observedCpuTime[(int)info.CpuId] = true;
                 }
             }
 
-            WriteLine("[SMP] scheduler online CPUs=" + online
-                + ", worker CPU-time mask=0x" + activeMask.ToString("X")
-                + ", worker work batches=" + totalProgress);
-
-            if (online < SmpWorkerCount)
+            int measuredCpuCount = 0;
+            for (int cpu = 0; cpu < workerCount; cpu++)
             {
-                return Result.Fail("only " + online + " CPU(s) online; AP startup / per-CPU interrupts still required");
+                if (observedCpuTime[cpu]) { measuredCpuCount++; }
+                else { WriteLine("[SMP] no measured managed-worker CPU time on CPU " + cpu); }
             }
+            WriteLine("[SMP] discovered CPUs=" + discovered + ", managed CPUs=" + online
+                + ", CPUs with observed worker runtime=" + measuredCpuCount
+                + ", worker batches=" + totalProgress);
 
             if (totalProgress == 0)
             {
-                return Result.Fail("worker threads did not execute");
+                return Result.Fail("managed worker threads did not execute");
             }
-
-            if ((activeMask & 0xFU) != 0xFU)
+            if (measuredCpuCount != workerCount)
             {
-                return Result.Fail("no measured worker CPU time on every core (mask 0x"
-                    + activeMask.ToString("X") + ", expected 0xF)");
+                return Result.Fail("measured managed-worker runtime on " + measuredCpuCount
+                    + " of " + workerCount + " detected CPUs");
             }
 
-            return Result.Pass("four CPUs each charged real managed-worker runtime");
+            return Result.Pass("measured managed-worker runtime on all " + workerCount + " detected CPUs");
         }
         finally
         {

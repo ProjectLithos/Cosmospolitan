@@ -419,6 +419,46 @@ public static class LocalApic
     /// <summary>
     /// Stops the LAPIC timer.
     /// </summary>
+    [System.Runtime.InteropServices.DllImport("*", EntryPoint = "__cosmos_smp_start_managed")]
+    [System.Runtime.InteropServices.SuppressGCTransition]
+    private static extern unsafe uint StartManagedProcessors(delegate* unmanaged<uint, nuint, nuint, void> entry);
+
+    [System.Runtime.InteropServices.DllImport("*", EntryPoint = "__cosmos_smp_ap_scheduler_ready")]
+    [System.Runtime.InteropServices.SuppressGCTransition]
+    private static extern void AnnounceSecondaryProcessor(uint cpu);
+
+    [System.Runtime.InteropServices.UnmanagedCallersOnly]
+    private static void RunSecondaryProcessor(uint cpu, nuint stackBase, nuint stackSize)
+    {
+        SchedulerThread idle = SchedulerManager.GetCpuState(cpu)!.IdleThread!;
+        idle.StackBase = stackBase;
+        idle.StackSize = stackSize;
+        LocalApic.StartSecondaryTimer();
+        AnnounceSecondaryProcessor(cpu);
+        InternalCpu.EnableInterrupts();
+        while (true)
+        {
+            InternalCpu.Halt();
+        }
+    }
+
+    internal static unsafe void StartSecondaryProcessors(uint cpuCount)
+    {
+        if (cpuCount > 1 && StartManagedProcessors(&RunSecondaryProcessor) == 0)
+        {
+            Panic.Halt("A secondary processor did not enter the scheduler.");
+        }
+    }
+
+    private static void StartSecondaryTimer()
+    {
+        Write(LAPIC_TPR, 0);
+        Write(LAPIC_SVR, Read(LAPIC_SVR) | 0x1FF);
+        Write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_BY_16);
+        Write(LAPIC_TIMER_LVT, TIMER_PERIODIC | TIMER_VECTOR);
+        Write(LAPIC_TIMER_INIT, s_ticksPerMs * s_timerIntervalMs);
+    }
+
     public static void StopTimer()
     {
         // Mask the timer and set count to 0
@@ -442,10 +482,10 @@ public static class LocalApic
     private static uint s_timerTickCount;
     private static unsafe void HandleTimerInterrupt(ref IRQContext context)
     {
-        s_timerTickCount++;
+        uint tick = Interlocked.Increment(ref s_timerTickCount);
 
         // Get current CPU ID from APIC
-        uint cpuId = (uint)GetId();
+        uint cpuId = SchedulerManager.GetCurrentCpuId();
 
         // Calculate RSP pointing to saved context for context switching
         nuint contextPtr = (nuint)Unsafe.AsPointer(ref context);
@@ -454,16 +494,16 @@ public static class LocalApic
         // Sanity check RSP - should be in kernel space (0xFFFF800000000000+)
         if ((currentRsp & AddressSpace.KernelSpaceCanonicalMask) != AddressSpace.KernelSpaceCanonicalMask)
         {
-            Serial.Write("[LAPIC] ERROR: Invalid RSP at tick ", s_timerTickCount, ": ");
+            Serial.Write("[LAPIC] ERROR: Invalid RSP at tick ", tick, ": ");
             Serial.WriteHex((ulong)currentRsp);
             Serial.Write("\n");
             return;  // Don't call scheduler with bad RSP
         }
 
         // Log first few and then periodically
-        if (s_timerTickCount <= TimerLogInitialTicks || s_timerTickCount % TimerLogPeriodTicks == 0)
+        if (tick <= TimerLogInitialTicks || tick % TimerLogPeriodTicks == 0)
         {
-            Serial.Write("[LAPIC] Timer tick ", s_timerTickCount, " RSP=");
+            Serial.Write("[LAPIC] Timer tick ", tick, " RSP=");
             Serial.WriteHex((ulong)currentRsp);
             Serial.Write("\n");
         }

@@ -118,6 +118,7 @@ internal static unsafe partial class GarbageCollector
     /// what a collection moves to <see cref="s_finalizerQueue"/>.
     /// </summary>
     private static FinalizerList s_finalizable;
+    private static Scheduler.SpinLock s_finalizerLock;
 
     /// <summary>
     /// The objects a collection found dead, waiting for their finalizer. A root: an entry and
@@ -272,7 +273,7 @@ internal static unsafe partial class GarbageCollector
         if (IsFinalizerSuppressed(obj))
         {
             ClearFinalizerSuppressed(obj);
-            using (InternalCpu.DisableInterruptsScope())
+            using (s_finalizerLock.AcquireIrqSafe())
             {
                 if (IsRegistered(obj))
                 {
@@ -582,7 +583,7 @@ internal static unsafe partial class GarbageCollector
     /// </summary>
     private static bool FinalizationPending()
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (s_finalizerLock.AcquireIrqSafe())
         {
             return s_finalizerQueueHead < s_finalizerQueue.Count || s_runningFinalizers;
         }
@@ -607,7 +608,7 @@ internal static unsafe partial class GarbageCollector
             return;
         }
 
-        using (InternalCpu.DisableInterruptsScope())
+        using (s_finalizerLock.AcquireIrqSafe())
         {
             if (s_runningFinalizers)
             {
@@ -646,7 +647,7 @@ internal static unsafe partial class GarbageCollector
     /// <returns>The object, now held by the caller's reference, or <c>null</c> when none is left.</returns>
     private static object? DequeueFinalizable(out IntPtr finalizer)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (s_finalizerLock.AcquireIrqSafe())
         {
             while (s_finalizerQueueHead < s_finalizerQueue.Count)
             {
@@ -748,7 +749,7 @@ internal static unsafe partial class GarbageCollector
     /// <returns><see langword="false"/> when the registry is full and cannot grow.</returns>
     private static bool AddFinalizable(GCObject* obj)
     {
-        using (InternalCpu.DisableInterruptsScope())
+        using (s_finalizerLock.AcquireIrqSafe())
         {
             if (!s_finalizable.Add(obj))
             {

@@ -27,7 +27,16 @@ struct cosmos_runtime_cpu_block {
     uint32_t native_online;
     uint32_t managed_ready;
     uint64_t reserved0;
+    uint64_t switch_rsp;
+    uint64_t switch_new_thread;
+    uint64_t restore_new_thread;
+    uint64_t irq_error_code;
 };
+
+_Static_assert(__builtin_offsetof(struct cosmos_runtime_cpu_block, switch_rsp) == 40, "IRQ GS layout");
+_Static_assert(__builtin_offsetof(struct cosmos_runtime_cpu_block, switch_new_thread) == 48, "IRQ GS layout");
+_Static_assert(__builtin_offsetof(struct cosmos_runtime_cpu_block, restore_new_thread) == 56, "IRQ GS layout");
+_Static_assert(__builtin_offsetof(struct cosmos_runtime_cpu_block, irq_error_code) == 64, "IRQ GS layout");
 
 static struct cosmos_runtime_cpu_block s_blocks[COSMOS_RUNTIME_MAX_CPUS];
 static uint32_t s_block_count;
@@ -91,9 +100,7 @@ uint32_t __cosmos_runtime_managed_ap_entry_permitted(uint32_t logical)
 {
     const struct cosmos_runtime_cpu_block *block =
         __cosmos_runtime_cpu_block(logical);
-    /* Never allow AP managed entry before independent TLS, interrupt,
-       exception, scheduler and GC rendezvous setup are complete. */
-    return block != 0 && logical == 0u && block->managed_ready != 0u;
+    return block != 0 && __atomic_load_n(&block->managed_ready, __ATOMIC_ACQUIRE) != 0u;
 }
 
 /* Read-only identity; current logical identity is calculated by smp.c. */
@@ -123,8 +130,7 @@ uint32_t __cosmos_runtime_validate_cpu_blocks(void)
         if (block->signature != COSMOS_RUNTIME_BLOCK_SIGNATURE ||
             block->logical_id != logical || block->limine_index != source ||
             block->processor_id != __cosmos_smp_cpu_processor_id(source) ||
-            block->apic_id != __cosmos_smp_cpu_apic_id(source) ||
-            block->managed_ready != (logical == 0u ? 1u : 0u))
+            block->apic_id != __cosmos_smp_cpu_apic_id(source))
             return 0u;
         for (uint32_t other = 0u; other < logical; ++other)
         {
@@ -212,6 +218,18 @@ static void cosmos_runtime_write_gs_base(uintptr_t address)
                          "d"((uint32_t)((uint64_t)address >> 32)) : "memory");
 }
 #endif
+
+void __cosmos_runtime_install_bsp_gs(void)
+{
+#if defined(__x86_64__) || defined(COSMOS_RUNTIME_HOST_TEST)
+    cosmos_runtime_write_gs_base((uintptr_t)&s_blocks[0]);
+#endif
+}
+
+void __cosmos_runtime_set_managed_ready(uint32_t logical)
+{
+    __atomic_store_n(&s_blocks[logical].managed_ready, 1u, __ATOMIC_RELEASE);
+}
 
 /* Independently read the installed block through the CPU-local address
  * register. These instructions execute only on the AP after GS has been
@@ -360,13 +378,10 @@ uint32_t __cosmos_runtime_ap_handoff_status(uint32_t logical)
                            __ATOMIC_ACQUIRE);
 }
 
-/* A separate, deliberately immutable denial gate. No source code in this
- * release can set the AP's managed_ready bit or call a managed AP entry.
- * Calling this from an AP returns zero even after preflight is successful. */
+/* Managed scheduler attachment is published independently of native preflight. */
 uint32_t __cosmos_runtime_ap_managed_start_allowed(uint32_t logical)
 {
-    (void)logical;
-    return 0u;
+    return logical != 0u && __cosmos_runtime_managed_ap_entry_permitted(logical);
 }
 
 /* 0.0.109: native AP-owned thread-context publication.

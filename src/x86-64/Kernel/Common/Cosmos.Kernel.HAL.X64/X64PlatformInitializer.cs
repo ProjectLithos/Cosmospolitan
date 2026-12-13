@@ -196,7 +196,7 @@ internal class X64PlatformInitializer : IPlatformInitializer
 
     public uint GetCpuCount()
     {
-        return AcpiMadt.CpuCount;
+        return SmpHardwareDiagnostics.DiscoveredCount;
     }
 
     public void StartSchedulerTimer(uint quantumMs)
@@ -207,6 +207,8 @@ internal class X64PlatformInitializer : IPlatformInitializer
 
         // Start LAPIC timer for preemptive scheduling
         Serial.WriteString("[X64HAL] Starting LAPIC timer for scheduling...\n");
+        using var interrupts = InternalCpu.DisableInterruptsScope();
         LocalApic.StartPeriodicTimer(quantumMs);
+        LocalApic.StartSecondaryProcessors(GetCpuCount());
     }
 }

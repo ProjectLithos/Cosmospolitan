@@ -755,6 +755,61 @@ static uint64_t cosmos_work(uint32_t processor, uint64_t epoch)
 }
 
 /* Limine transfers APs here on their separate bootloader-provided stacks. */
+#if defined(__x86_64__)
+#define COSMOS_AP_STACK_SIZE (128u * 1024u)
+static _Alignas(16) unsigned char s_managed_ap_stack[COSMOS_SMP_MAX_CPUS - 1u][COSMOS_AP_STACK_SIZE];
+static struct cosmos_ipi_idtr s_managed_idtr;
+static void (*s_managed_entry)(uint32_t, uintptr_t, uintptr_t);
+static uint32_t s_managed_arrived;
+static uint32_t s_managed_release;
+
+extern uint32_t __cosmos_smp_current_logical_cpu_id(void);
+extern uint32_t __cosmos_smp_discovered_count(void);
+extern void __cosmos_runtime_set_managed_ready(uint32_t logical);
+
+__attribute__((naked, noreturn))
+static void cosmos_enter_managed_ap(void (*entry)(uint32_t, uintptr_t, uintptr_t),
+                                   uint32_t logical, uintptr_t base, uintptr_t size)
+{
+    __asm__ volatile(
+        "mov %rdi, %rax\n"
+        "mov %rdx, %rsp\n"
+        "add %rcx, %rsp\n"
+        "mov %esi, %edi\n"
+        "mov %rdx, %rsi\n"
+        "mov %rcx, %rdx\n"
+        "xor %ebp, %ebp\n"
+        "cld\n"
+        "call *%rax\n"
+        "ud2");
+}
+
+void __cosmos_smp_ap_scheduler_ready(uint32_t logical)
+{
+    __cosmos_runtime_set_managed_ready(logical);
+    __atomic_add_fetch(&s_managed_arrived, 1u, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&s_managed_release, __ATOMIC_ACQUIRE))
+        cosmos_pause();
+}
+
+uint32_t __cosmos_smp_start_managed(void (*entry)(uint32_t, uintptr_t, uintptr_t))
+{
+    __asm__ volatile("sidt %0" : "=m"(s_managed_idtr));
+    __atomic_store_n(&s_managed_entry, entry, __ATOMIC_RELEASE);
+    uint32_t expected = __cosmos_smp_discovered_count() - 1u;
+    for (uint32_t attempt = 0; attempt < 100000000u; ++attempt)
+    {
+        if (__atomic_load_n(&s_managed_arrived, __ATOMIC_ACQUIRE) == expected)
+        {
+            __atomic_store_n(&s_managed_release, 1u, __ATOMIC_RELEASE);
+            return 1u;
+        }
+        cosmos_pause();
+    }
+    return 0u;
+}
+#endif
+
 static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
 {
     uint32_t index = (uint32_t)cpu->extra_argument;
@@ -778,7 +833,20 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
     uint64_t observed_epoch = 0;
     for (;;)
     {
-        (void)__cosmos_runtime_install_ap_gs(index);
+        uint32_t gs_ready = __cosmos_runtime_install_ap_gs(index);
+#if defined(__x86_64__)
+        void (*entry)(uint32_t, uintptr_t, uintptr_t) =
+            __atomic_load_n(&s_managed_entry, __ATOMIC_ACQUIRE);
+        if (entry && gs_ready)
+        {
+            uint32_t logical = __cosmos_smp_current_logical_cpu_id();
+            __asm__ volatile("cli; lidt %0" :: "m"(s_managed_idtr) : "memory");
+            cosmos_enter_managed_ap(entry, logical,
+                (uintptr_t)s_managed_ap_stack[logical - 1u], COSMOS_AP_STACK_SIZE);
+        }
+#else
+        (void)gs_ready;
+#endif
         (void)__cosmos_runtime_ap_handoff_preflight(index);
         (void)__cosmos_runtime_ap_prepare_thread_context109(index);
 #if defined(__x86_64__)
@@ -1030,8 +1098,9 @@ uint32_t __cosmos_smp_current_logical_cpu_id(void)
     {
         return 0u; /* Early BSP initialization, before SMP discovery. */
     }
-    uint32_t apic = cosmos_current_apic_id();
     uint32_t count = __cosmos_smp_discovered_count();
+    if (count == 1u) return 0u;
+    uint32_t apic = cosmos_current_apic_id();
     for (uint32_t i = 0u; i < count; ++i)
     {
         if (s_cpus[i].lapic_id == apic)
