@@ -43,12 +43,12 @@
        file came from and which ones are a visibility-only diff rather than a
        rewrite. -->
   <ItemGroup>
-    <Compile Include="$(ToolCommonPath)Internal\NativeFormat\*.cs">
+    <!-- Reader dependencies only. The compiler's metadata writer has no kernel callers. -->
+    <Compile Include="$(ToolCommonPath)Internal\NativeFormat\*.cs"
+             Exclude="$(ToolCommonPath)Internal\NativeFormat\NativeFormatWriter*.cs">
       <Link>Runtime\Internal\NativeFormat\%(Filename).cs</Link>
     </Compile>
-    <Compile Include="$(AotCommonPath)..\..\System.Private.StackTraceMetadata\src\Internal\StackTraceMetadata\MethodNameFormatter.cs">
-      <Link>System.Private.StackTraceMetadata\Internal\StackTraceMetadata\MethodNameFormatter.cs</Link>
-    </Compile>
+    <!-- MethodNameFormatter is maintained under Runtime/Internal/StackTraceMetadata. -->
     <Compile Include="$(ToolCommonPath)Internal\Runtime\MetadataBlob.cs">
       <Link>Runtime\Internal\Runtime\MetadataBlob.cs</Link>
     </Compile>

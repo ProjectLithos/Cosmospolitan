@@ -16,6 +16,13 @@ internal static partial class SmpCommands
     {
         shell.Register("SMP", new ShellCommand
         {
+            Name = "smpendure",
+            Usage = "smpendure",
+            Description = "Run 100 equal-load rounds with worker churn, GC and multicore checks",
+            Execute = static (context, args) => SoakProbe(true),
+        });
+        shell.Register("SMP", new ShellCommand
+        {
             Name = "smpmigrate",
             Usage = "smpmigrate",
             Description = "Move a managed worker across every CPU and back",

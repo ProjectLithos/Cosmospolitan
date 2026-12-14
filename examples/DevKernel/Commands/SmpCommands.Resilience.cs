@@ -72,6 +72,8 @@ internal static partial class SmpCommands
 
     private sealed class SoakRun
     {
+        internal readonly ulong[] RuntimeNs;
+        internal readonly long[] Priority;
         internal readonly int[] Work;
         internal readonly int[] Entries;
         internal readonly int[] Misses;
@@ -80,6 +82,7 @@ internal static partial class SmpCommands
         internal readonly string?[] Fault;
         internal readonly long[] Detail;
         internal readonly uint[] LastCpu;
+        internal bool Endurance;
         internal long StartTick;
         internal int Released;
         internal int Stop;
@@ -93,6 +96,8 @@ internal static partial class SmpCommands
             Fault = new string?[workers];
             Detail = new long[workers];
             LastCpu = new uint[workers];
+            RuntimeNs = new ulong[workers];
+            Priority = new long[workers];
             Work = new int[workers];
             Entries = new int[workers];
             Misses = new int[workers];
@@ -143,10 +148,16 @@ internal static partial class SmpCommands
             // from Stride and makes an occupied CPU look idle to SelectCpu.
             Thread.SpinWait(2048);
         }
+        KernelThreadInfo initial = default;
+        if (run.Endurance && !SchedulerDiagnostics.TryGetCurrentThread(SampleWorkerCpu(), out initial))
+        {
+            SoakFault(run, index, "missing initial runtime snapshot", index);
+            return;
+        }
         while (Volatile.Read(ref run.Stop) == 0)
         {
             long elapsed = Stopwatch.GetTimestamp() - run.StartTick;
-            if (elapsed < 0 || elapsed >= 45L * Stopwatch.Frequency)
+            if (elapsed < 0 || elapsed >= (run.Endurance ? 600L : 45L) * Stopwatch.Frequency)
             {
                 SoakFault(run, index, "clock or timeout ticks", elapsed);
                 break;
@@ -194,13 +205,26 @@ internal static partial class SmpCommands
             }
 
             Volatile.Write(ref run.Work[index], ++batches);
-            if ((index & 1) == 0)
+            if (run.Endurance || (index & 1) == 0)
             {
                 Thread.SpinWait(2048);
             }
             else if ((batches & 15) == 0)
             {
                 Thread.Sleep(2);
+            }
+        }
+        if (run.Endurance)
+        {
+            if (!SchedulerDiagnostics.TryGetCurrentThread(SampleWorkerCpu(), out KernelThreadInfo final) ||
+                final.Id != initial.Id || final.TotalRuntimeNs <= initial.TotalRuntimeNs)
+            {
+                SoakFault(run, index, "invalid runtime snapshot", index);
+            }
+            else
+            {
+                run.RuntimeNs[index] = final.TotalRuntimeNs - initial.TotalRuntimeNs;
+                run.Priority[index] = final.Priority;
             }
         }
         if (t_threadMarker != marker || root[0] != marker)
@@ -210,22 +234,127 @@ internal static partial class SmpCommands
         GC.KeepAlive(root);
     }
 
-    private static void SoakProbe()
+    // Keep a fresh managed thread alive across each collection. On SMP,
+    // resume its route after GC and verify both scheduler and hardware identity.
+    private static bool ExerciseRound(uint count, int round, ref int collections)
+    {
+        int ready = 0;
+        int resume = 0;
+        int finished = 0;
+        Thread visitor = new(() =>
+        {
+            uint start = SampleWorkerCpu();
+            if (start >= count || t_threadMarker != 0 ||
+                !SchedulerDiagnostics.TryGetCurrentThread(start, out KernelThreadInfo original))
+            {
+                return;
+            }
+            int[] root = new int[] { round };
+            t_threadMarker = round;
+            for (uint step = 1; step <= count; step++)
+            {
+                uint target = (start + step) % count;
+                if (count > 1 && !SchedulerDiagnostics.TryMoveDiagnosticWorker(target))
+                {
+                    return;
+                }
+                if (step == 1)
+                {
+                    Volatile.Write(ref ready, 1);
+                    long deadline = Stopwatch.GetTimestamp() + 30L * Stopwatch.Frequency;
+                    while (Volatile.Read(ref resume) == 0)
+                    {
+                        if (Stopwatch.GetTimestamp() >= deadline)
+                        {
+                            return;
+                        }
+                        Thread.Sleep(2);
+                    }
+                }
+                if (SampleWorkerCpu() != target || t_threadMarker != round || root[0] != round ||
+                    !SchedulerDiagnostics.TryGetCurrentThread(target, out KernelThreadInfo current) ||
+                    current.Id != original.Id || current.CpuId != target)
+                {
+                    return;
+                }
+            }
+            GC.KeepAlive(root);
+            Volatile.Write(ref finished, 1);
+        });
+        visitor.Start();
+        bool armed;
+        bool interrupts = true;
+        try
+        {
+            long deadline = Stopwatch.GetTimestamp() + 10L * Stopwatch.Frequency;
+            while (Volatile.Read(ref ready) == 0 && Stopwatch.GetTimestamp() < deadline)
+            {
+                Thread.Sleep(5);
+            }
+            armed = Volatile.Read(ref ready) != 0;
+            if (armed)
+            {
+                if (count > 1 && round % 10 == 0)
+                {
+                    ulong before = SmpHardwareDiagnostics.IpiSpuriousReceivedCount;
+                    interrupts = InterruptDelivery() && before == SmpHardwareDiagnostics.IpiSpuriousReceivedCount;
+                }
+                CollectRound(ref collections);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref resume, 1);
+        }
+        bool joined = visitor.Join(5000 + (int)count * 1000);
+        bool ok = armed && interrupts && joined && Volatile.Read(ref finished) == 1;
+        if (!ok)
+        {
+            Write($"[SMP ENDURE] FAIL round={round} ready={armed} interrupts={interrupts} joined={joined} finished={finished}");
+        }
+        return ok;
+    }
+
+    private static void CollectRound(ref int collections)
+    {
+        int before = GC.CollectionCount(0);
+        GC.Collect();
+        if (GC.CollectionCount(0) > before)
+        {
+            collections++;
+        }
+    }
+
+    private static void SoakProbe(bool endurance = false)
     {
         uint count = SchedulerDiagnostics.CpuCount;
-        if (!CheckProbeTopology(count))
+        if (endurance)
+        {
+            if (count == 0 || count > 64 || !SchedulerDiagnostics.IsRunning ||
+                count != SmpHardwareDiagnostics.DiscoveredCount || count != SmpHardwareDiagnostics.OnlineCount)
+            {
+                Write($"[SMP ENDURE] FAIL scheduler={count} discovered={SmpHardwareDiagnostics.DiscoveredCount} online={SmpHardwareDiagnostics.OnlineCount}");
+                return;
+            }
+            if (count == 1)
+            {
+                Write("[SMP ENDURE] Single CPU control. Migration and IPI inapplicable.");
+            }
+        }
+        else if (!CheckProbeTopology(count))
         {
             return;
         }
+        int goal = endurance ? 100 : 10;
         int workers = (int)count * 2;
-        SoakRun run = new(workers, (int)count);
+        SoakRun run = new(workers, (int)count) { Endurance = endurance };
         Thread[] threads = new Thread[workers];
         int[] prior = new int[workers];
         int started = 0;
         int rounds = 0;
         int collections = 0;
         int stalled = 0;
-        Write("[SMP SOAK] Starting uneven workload with " + workers + " workers");
+        Write($"[SMP SOAK] workers={workers} equalLoad={endurance} goal={goal}");
         try
         {
             for (int i = 0; i < workers; i++)
@@ -247,15 +376,21 @@ internal static partial class SmpCommands
                 run.StartTick = Stopwatch.GetTimestamp();
                 Volatile.Write(ref run.Released, 1);
             }
-            for (int round = 1; round <= 10 && run.Released != 0; round++)
+            for (int round = 1; round <= goal && run.Released != 0; round++)
             {
                 Thread.Sleep(1000);
                 int preGcErrors = Volatile.Read(ref run.Errors);
-                int before = GC.CollectionCount(0);
-                GC.Collect();
-                if (GC.CollectionCount(0) > before)
+                if (endurance)
                 {
-                    collections++;
+                    if (!ExerciseRound(count, round, ref collections))
+                    {
+                        Interlocked.Increment(ref run.Errors);
+                        break;
+                    }
+                }
+                else
+                {
+                    CollectRound(ref collections);
                 }
                 int active = 0;
                 for (int i = 0; i < workers; i++)
@@ -309,14 +444,33 @@ internal static partial class SmpCommands
                 SoakFault(run, i, "gate accounting or no entries", run.Entries[i]);
             }
             Write($"[SMP SOAK] worker={i} lastCPU={run.LastCpu[i]} batches={run.Work[i]} entries={run.Entries[i]} busy={run.Misses[i]}");
+            if (endurance && run.RuntimeNs[i] != 0)
+            {
+                ulong rate = (ulong)run.Work[i] * 1000000000UL / run.RuntimeNs[i];
+                long busyPermille = run.Work[i] > 0 ? 1000L * run.Misses[i] / run.Work[i] : 0;
+                Write($"[SMP FAIR] worker={i} CPU={run.LastCpu[i]} priority={run.Priority[i]} runtimeNs={run.RuntimeNs[i]} batchesPerCpuSecond={rate} busyPerThousand={busyPermille}");
+            }
             if (run.Fault[i] is not null)
             {
                 Write($"[SMP SOAK] FAIL worker={i} expected marker={i + 1} cause={run.Fault[i]} value={run.Detail[i]}");
             }
         }
-        bool ok = rounds == 10 && collections == rounds && stalled == 0 && covered == count &&
+        string label = endurance ? "ENDURE" : "SOAK";
+        if (endurance)
+        {
+            int low = run.Work[0];
+            int high = low;
+            for (int i = 1; i < workers; i++)
+            {
+                low = Math.Min(low, run.Work[i]);
+                high = Math.Max(high, run.Work[i]);
+            }
+            long percent = high > 0 ? 100L * low / high : 0;
+            Write($"[SMP ENDURE] equal work min={low} max={high} min/max percent={percent} joined visitors={rounds}");
+        }
+        bool ok = rounds == goal && collections == rounds && stalled == 0 && covered == count &&
             run.Errors == 0 && entries == run.Total && run.Gate == 0;
         Write($"[SMP SOAK] entries={entries} protected total={run.Total} busy={misses} observed moves={moves}");
-        Write($"[SMP SOAK] {(ok ? "PASS" : "FAIL")} CPUs={covered}/{count} rounds={rounds} collections={collections} stalled={stalled} errors={run.Errors}");
+        Write($"[SMP {label}] {(ok ? "PASS" : "FAIL")} CPUs={covered}/{count} rounds={rounds} collections={collections} stalled={stalled} errors={run.Errors}");
     }
 }

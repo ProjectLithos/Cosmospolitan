@@ -5,8 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
-    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <CodeAnalysisTreatWarningsAsErrors>true</CodeAnalysisTreatWarningsAsErrors>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1998;NU1903;SYSLIB0011;</NoWarn>
@@ -128,4 +128,8 @@
        local copy and the NuGet copy are picked up by AsmSearchPath. To iterate on native
        ASM, rebuild the package via `make setup`. -->
 
+  <!-- ARM64 ships native build assets without managed consumer dependencies. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Cosmos.Kernel.Native.ARM64'">
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+  </PropertyGroup>
 </Project>

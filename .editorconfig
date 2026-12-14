@@ -196,7 +196,7 @@ dotnet_diagnostic.CA1819.severity = warning
 dotnet_diagnostic.CA2201.severity = warning
 
 # MSBuild task contract requires array-typed properties (ITaskItem[], string[])
-[src/Cosmos.Build.*/**.cs]
+[src/Common/Build/Cosmos.Build.Patcher/Tasks/{FindPluggedAssembliesTask,PatcherTask}.cs]
 dotnet_diagnostic.CA1819.severity = none
 
 # Plug members are matched by name against their patch targets (BCL/runtime internals) - do not rename
