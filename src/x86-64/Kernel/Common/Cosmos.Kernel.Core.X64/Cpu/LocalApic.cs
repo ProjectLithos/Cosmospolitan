@@ -427,6 +427,10 @@ public static class LocalApic
     [System.Runtime.InteropServices.SuppressGCTransition]
     private static extern void AnnounceSecondaryProcessor(uint cpu);
 
+    [System.Runtime.InteropServices.DllImport("*", EntryPoint = "__cosmos_smp_service_managed")]
+    [System.Runtime.InteropServices.SuppressGCTransition]
+    private static extern void ServiceNativeMailbox(uint logicalCpu);
+
     [System.Runtime.InteropServices.UnmanagedCallersOnly]
     private static void RunSecondaryProcessor(uint cpu, nuint stackBase, nuint stackSize)
     {
@@ -506,6 +510,12 @@ public static class LocalApic
             Serial.Write("[LAPIC] Timer tick ", tick, " RSP=");
             Serial.WriteHex((ulong)currentRsp);
             Serial.Write("\n");
+        }
+
+        // Service the interrupted AP before the scheduler can switch stacks.
+        if (cpuId != 0)
+        {
+            ServiceNativeMailbox(cpuId);
         }
 
         // Call scheduler with elapsed time

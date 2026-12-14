@@ -17,6 +17,14 @@ internal static partial class SmpCommands
     [SuppressGCTransition]
     private static extern uint CurrentLogicalCpu();
 
+    [DllImport("*", EntryPoint = "__cosmos_smp_sample_worker")]
+    [SuppressGCTransition]
+    internal static extern uint SampleWorkerCpu();
+
+    [DllImport("*", EntryPoint = "__cosmos_smp_boot_idt_matches")]
+    [SuppressGCTransition]
+    private static extern uint BootIdtMatches(uint index);
+
     private static void ManagedThreads()
     {
         uint cpuCount = SchedulerDiagnostics.CpuCount;
@@ -26,6 +34,12 @@ internal static partial class SmpCommands
             return;
         }
 
+        if (cpuCount > 64 || cpuCount != SmpHardwareDiagnostics.DiscoveredCount)
+        {
+            Write("[SMP THREADS] FAIL inconsistent CPU topology");
+            return;
+        }
+        Write("[SMP THREADS] Starting thread-local storage and GC checks");
         var workers = new Thread[cpuCount * 2];
         var seen = new int[cpuCount];
         int release = 0;
@@ -46,16 +60,27 @@ internal static partial class SmpCommands
                 t_threadMarker = marker;
                 var root = new int[64];
                 root[marker % root.Length] = marker;
-                uint cpu = CurrentLogicalCpu();
+                uint cpu = SampleWorkerCpu();
                 if (cpu < cpuCount)
                 {
                     Volatile.Write(ref seen[cpu], 1);
                 }
 
+                if (cpu >= cpuCount)
+                {
+                    Interlocked.Increment(ref failures);
+                }
+                long workerDeadline = Stopwatch.GetTimestamp() + 20 * Stopwatch.Frequency;
                 Interlocked.Increment(ref exercising);
                 while (Volatile.Read(ref release) == 0)
                 {
-                    if (cpu != 0 && Interlocked.CompareExchange(ref collectOnAp, 2, 1) == 1)
+                    if (Stopwatch.GetTimestamp() >= workerDeadline)
+                    {
+                        Interlocked.Increment(ref failures);
+                        break;
+                    }
+                    cpu = CurrentLogicalCpu();
+                    if (cpu != 0 && cpu < cpuCount && Interlocked.CompareExchange(ref collectOnAp, 2, 1) == 1)
                     {
                         GC.Collect();
                         Volatile.Write(ref collectOnAp, 3);
@@ -87,7 +112,9 @@ internal static partial class SmpCommands
         int collections = GC.CollectionCount(0);
         try
         {
+            Write("[SMP THREADS] Requesting controller collection");
             GC.Collect();
+            Write("[SMP THREADS] Requesting secondary CPU collection");
             Volatile.Write(ref collectOnAp, 1);
             deadline = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
             while (Volatile.Read(ref collectOnAp) != 3 && Stopwatch.GetTimestamp() < deadline)

@@ -194,15 +194,19 @@ internal class X64PlatformInitializer : IPlatformInitializer
         return _pit;
     }
 
+    // Native Limine topology, not a fixed QEMU CPU count and not the ACPI table.
+    [System.Runtime.InteropServices.DllImport("*", EntryPoint = "__cosmos_smp_discovered_count")]
+    [System.Runtime.InteropServices.SuppressGCTransition]
+    private static extern uint GetNativeDiscoveredCpuCount();
+
     public uint GetCpuCount()
     {
-        // Safety recovery: the native APs are discoverable, but they are not
-        // attached to NativeAOT's managed threading/GC runtime. Reporting them
-        // as managed scheduler CPUs before that attachment is complete makes
-        // the bootstrap invoke an unsafe AP callback before the shell starts.
-        // Do not conflate the discovered native count with managed-ready CPUs.
-        // Native SMP diagnostics still report all discovered processors.
-        return 1u;
+        uint detected = GetNativeDiscoveredCpuCount();
+        if (detected == 0u || detected > 64u)
+        {
+            Panic.Halt("SMP: invalid processor topology (expected 1..64 CPUs).");
+        }
+        return detected;
     }
 
     public void StartSchedulerTimer(uint quantumMs)
@@ -215,10 +219,13 @@ internal class X64PlatformInitializer : IPlatformInitializer
         Serial.WriteString("[X64HAL] Starting LAPIC timer for scheduling...\n");
         using var interrupts = InternalCpu.DisableInterruptsScope();
         LocalApic.StartPeriodicTimer(quantumMs);
-        // Do not enter the experimental native-to-managed AP trampoline while
-        // only the BSP has a safely attached managed runtime. In particular,
-        // do not pass DiscoveredCount here: that caused the pre-shell crash.
-        Serial.WriteString("[SMP] WARN: native APs remain online; managed AP scheduling disabled pending safe NativeAOT attachment.\n");
-        LocalApic.StartSecondaryProcessors(GetCpuCount());
+        // EXPERIMENTAL: attempt a genuine managed AP handoff. The native
+        // rendezvous must complete before AP timers may enter the scheduler.
+        uint discovered = GetCpuCount();
+        Serial.WriteString("[SMP] Starting managed processors: discovered=");
+        Serial.WriteNumber(discovered);
+        Serial.WriteString("\n");
+        LocalApic.StartSecondaryProcessors(discovered);
+        Serial.WriteString("[SMP] Managed AP entry rendezvous completed.\n");
     }
 }

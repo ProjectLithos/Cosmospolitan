@@ -229,7 +229,7 @@ void __cosmos_runtime_install_bsp_gs(void)
 uint32_t __cosmos_runtime_ap_handoff_status(uint32_t logical);
 uint32_t __cosmos_runtime_ap_thread_context_state109(uint32_t logical);
 
-void __cosmos_runtime_set_managed_ready(uint32_t logical)
+uint32_t __cosmos_runtime_try_set_managed_ready(uint32_t logical)
 {
     /* Reject invalid or unverified APs instead of writing beyond s_blocks.
      * Only the executing AP may publish readiness. This native check cannot
@@ -239,8 +239,16 @@ void __cosmos_runtime_set_managed_ready(uint32_t logical)
         __cosmos_smp_current_logical_cpu_id() != logical ||
         __cosmos_runtime_ap_handoff_status(logical) != 1u ||
         __cosmos_runtime_ap_thread_context_state109(logical) != 1u)
-        return;
+        return 0u;
     __atomic_store_n(&s_blocks[logical].managed_ready, 1u, __ATOMIC_RELEASE);
+    return 1u;
+}
+
+/* Preserve the original diagnostic ABI for existing native callers.
+ * Only the checked variant is suitable for the AP startup barrier. */
+void __cosmos_runtime_set_managed_ready(uint32_t logical)
+{
+    (void)__cosmos_runtime_try_set_managed_ready(logical);
 }
 
 /* Independently read the installed block through the CPU-local address

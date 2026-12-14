@@ -43,10 +43,25 @@ internal static class TestCommands
     private const string TestFileName = "cosmos-kernel-selftest.tmp";
     private static volatile int s_timerFired;
     private static volatile int s_threadFired;
-    // The SMP probe uses independently observable worker progress. These
-    // counters are never used as proof of CPU affinity by themselves.
-    private static int s_smpStop;
-    private static int[] s_smpProgress = Array.Empty<int>();
+    // A delayed worker cannot write into the next invocation's counters.
+    private sealed class WorkerRun
+    {
+        internal readonly int[] Progress;
+        internal readonly int[] Samples;
+        internal readonly int[] Moves;
+        internal int Window = -1;
+        internal int Stop;
+        internal int Invalid;
+        internal int Finished;
+
+        internal WorkerRun(int count)
+        {
+            Progress = new int[count];
+            Samples = new int[count * 2];
+            Moves = new int[count];
+        }
+    }
+
     private const uint SmpObservationMs = 1200;
     private const uint SmpShutdownMs = 200;
     private static int s_running;
@@ -740,11 +755,19 @@ internal static class TestCommands
 
     private static Result SmpInterruptDiscovery()
     {
+        if (SmpHardwareDiagnostics.DiscoveredCount == 1 && SmpHardwareDiagnostics.OnlineCount == 1)
+        {
+            return Result.Skip("single processor configuration has no secondary interrupt target");
+        }
         return Result.Check(SmpCommands.InterruptInfo(), "AP-local interrupt prerequisites; no IPI delivery claimed");
     }
 
     private static Result SmpSoftwareInterrupt()
     {
+        if (SmpHardwareDiagnostics.DiscoveredCount == 1 && SmpHardwareDiagnostics.OnlineCount == 1)
+        {
+            return Result.Skip("single processor configuration has no secondary interrupt target");
+        }
         if (SmpHardwareDiagnostics.OnlineCount < 2)
         {
             return Result.Fail("no secondary native processors online");
@@ -754,9 +777,13 @@ internal static class TestCommands
 
     private static Result SmpIpi()
     {
+        if (SmpHardwareDiagnostics.DiscoveredCount == 1 && SmpHardwareDiagnostics.OnlineCount == 1)
+        {
+            return Result.Skip("single processor configuration has no secondary interrupt target");
+        }
         if (!SmpHardwareDiagnostics.IsIpiTestSupported)
         {
-            return Result.Skip("x2APIC mode is not already enabled; no APIC mode change attempted");
+            return Result.Skip("no usable xAPIC or x2APIC backend");
         }
         if (SmpHardwareDiagnostics.OnlineCount < 2)
         {
@@ -866,9 +893,7 @@ internal static class TestCommands
         }
 
         // Each processor receives a worker; no QEMU-specific fixed count.
-        // This test is not re-entrant (the test harness serializes cases).
-        s_smpProgress = new int[workerCount];
-        Interlocked.Exchange(ref s_smpStop, 0);
+        WorkerRun run = new(workerCount);
 
         // These are real System.Threading.Thread workers. No host process or
         // synthetic counter increments on behalf of an unstarted processor.
@@ -879,21 +904,40 @@ internal static class TestCommands
             for (int i = 0; i < workerCount; i++)
             {
                 int workerIndex = i;
-                Thread worker = new(() => SmpWorker(workerIndex));
+                Thread worker = new(() => SmpWorker(run, workerIndex));
                 worker.Start();
                 started++;
             }
 
             // The primary shell sleeps to allow scheduler ticks to charge
             // CPU time to the test workers, including on application CPUs.
-            TimerManager.Wait(SmpObservationMs);
+            Volatile.Write(ref run.Window, 0);
+            TimerManager.Wait(SmpObservationMs / 2);
+            Volatile.Write(ref run.Window, 1);
+            TimerManager.Wait(SmpObservationMs - SmpObservationMs / 2);
+            Volatile.Write(ref run.Window, -1);
 
+            int movingWorkers = 0;
+            int covered = 0;
             int totalProgress = 0;
             for (int i = 0; i < workerCount; i++)
             {
-                int count = Volatile.Read(ref s_smpProgress[i]);
+                int count = Volatile.Read(ref run.Progress[i]);
                 totalProgress += count;
-                WriteLine("[SMP] worker " + i + " work batches=" + count);
+                if (count > 0)
+                {
+                    movingWorkers++;
+                }
+                WriteLine("[SMP] worker " + i + " work batches=" + count
+                    + " observed CPU changes=" + Volatile.Read(ref run.Moves[i]));
+                int first = Volatile.Read(ref run.Samples[i]);
+                int second = Volatile.Read(ref run.Samples[workerCount + i]);
+                if (first > 0 && second > 0)
+                {
+                    covered++;
+                }
+                WriteLine("[SMP] logical CPU " + i + " CPUID and live IDT samples="
+                    + first + "/" + second);
             }
 
             for (int slot = 0; slot < SchedulerDiagnostics.ThreadSlotCount; slot++)
@@ -926,9 +970,11 @@ internal static class TestCommands
                 + ", CPUs with observed worker runtime=" + measuredCpuCount
                 + ", worker batches=" + totalProgress);
 
-            if (totalProgress == 0)
+            if (movingWorkers != workerCount || covered != workerCount || Volatile.Read(ref run.Invalid) != 0)
             {
-                return Result.Fail("managed worker threads did not execute");
+                return Result.Fail("workers making progress=" + movingWorkers + "/" + workerCount
+                    + ", CPUs in both windows=" + covered + "/" + workerCount
+                    + ", invalid hardware or IDT samples=" + Volatile.Read(ref run.Invalid));
             }
             if (measuredCpuCount != workerCount)
             {
@@ -936,14 +982,23 @@ internal static class TestCommands
                     + " of " + workerCount + " detected CPUs");
             }
 
-            return Result.Pass("measured managed-worker runtime on all " + workerCount + " detected CPUs");
+            Interlocked.Exchange(ref run.Stop, 1);
+            TimerManager.Wait(SmpShutdownMs);
+            int finished = Volatile.Read(ref run.Finished);
+            if (finished != started || Volatile.Read(ref run.Invalid) != 0)
+            {
+                return Result.Fail("worker shutdown=" + finished + "/" + started
+                    + ", invalid hardware or IDT samples=" + Volatile.Read(ref run.Invalid));
+            }
+            return Result.Pass("hardware identity, live IDT and scheduled runtime on all "
+                + workerCount + " CPUs in two observation windows");
         }
         finally
         {
             // Workers have bounded computational loops and a stop flag; do
             // not block the shell forever if the scheduler is defective.
-            Interlocked.Exchange(ref s_smpStop, 1);
-            if (started > 0)
+            Interlocked.Exchange(ref run.Stop, 1);
+            if (Volatile.Read(ref run.Finished) != started)
             {
                 TimerManager.Wait(SmpShutdownMs);
             }
@@ -955,26 +1010,47 @@ internal static class TestCommands
     /// The observable progress counter is only liveness evidence; the
     /// separate CPU-time snapshots above establish core attribution.
     /// </summary>
-    private static void SmpWorker(int index)
+    private static void SmpWorker(WorkerRun run, int index)
     {
         uint value = (uint)(index + 1);
         int batches = 0;
+        uint previous = uint.MaxValue;
         // The deadline ensures no worker runs forever if the main shell
         // cannot regain control to raise the stop flag.
         long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 3;
-        while (Volatile.Read(ref s_smpStop) == 0 && Stopwatch.GetTimestamp() < deadline)
+        while (Volatile.Read(ref run.Stop) == 0 && Stopwatch.GetTimestamp() < deadline)
         {
             for (int n = 0; n < 4096; n++)
             {
                 value = unchecked(value * 1664525U + 1013904223U);
             }
-            Volatile.Write(ref s_smpProgress[index], ++batches);
+            if ((batches & 63) == 0)
+            {
+                int window = Volatile.Read(ref run.Window);
+                uint cpu = SmpCommands.SampleWorkerCpu();
+                if (cpu >= run.Progress.Length)
+                {
+                    Interlocked.Increment(ref run.Invalid);
+                    break;
+                }
+                if (previous != uint.MaxValue && previous != cpu)
+                {
+                    Interlocked.Increment(ref run.Moves[index]);
+                }
+                previous = cpu;
+                if (window >= 0 && window == Volatile.Read(ref run.Window))
+                {
+                    Interlocked.Increment(ref run.Samples[window * run.Progress.Length + (int)cpu]);
+                }
+            }
+            Volatile.Write(ref run.Progress[index], ++batches);
         }
         // Avoid making the arithmetic a dead loop in optimised builds.
         if (value == 0U)
         {
-            Interlocked.Increment(ref s_smpProgress[index]);
+            Interlocked.Increment(ref run.Progress[index]);
         }
+        Interlocked.Increment(ref run.Finished);
     }
 
     private static Result ThreadDispatch()

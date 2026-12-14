@@ -49,7 +49,10 @@ internal static partial class SmpCommands
             bool snapshot = SmpHardwareDiagnostics.HasInterruptSnapshot(cpu);
             bool apic = SmpHardwareDiagnostics.SupportsLocalApic(cpu);
             bool identity = SmpHardwareDiagnostics.ObservedApicId(cpu) == SmpHardwareDiagnostics.ApicId(cpu);
-            bool ok = snapshot && apic && identity;
+            // The BSP can be sampled before its final IDT has been installed.
+            bool bootstrap = cpu == SmpHardwareDiagnostics.BootstrapCpuIndex;
+            bool tableMatches = !bootstrap && BootIdtMatches(cpu) == 1u;
+            bool ok = snapshot && apic && identity && (bootstrap || tableMatches);
             if (!ok)
             {
                 success = false;
@@ -59,10 +62,11 @@ internal static partial class SmpCommands
                 + " IDTR.base=0x" + SmpHardwareDiagnostics.InterruptTableBase(cpu).ToString("X16")
                 + " IDTR.limit=" + SmpHardwareDiagnostics.InterruptTableLimit(cpu)
                 + " IF=" + SmpHardwareDiagnostics.InterruptFlagAtStartup(cpu)
-                + " CPU identity=" + identity);
+                + " CPU identity=" + identity
+                + " boot IDT=" + (bootstrap ? "early BSP snapshot" : tableMatches ? "matches" : "MISMATCH"));
         }
         Write("[SMP] " + (success ? "PASS" : "FAIL")
-            + " interrupt prerequisites. AP-local IDT, IPI delivery and managed scheduling NOT yet enabled.");
+            + " startup interrupt snapshot and CPU identities.");
         return success;
     }
 
@@ -332,7 +336,7 @@ internal static partial class SmpCommands
             }
         }
         Write("[SMP] " + (success ? "PASS" : "FAIL")
-            + " AP-local software interrupts; hardware IPIs and managed SMP not yet proven.");
+            + " AP-local software interrupts (INT 0xF2).");
         return success;
     }
 
@@ -369,7 +373,7 @@ internal static partial class SmpCommands
             }
             if (!SmpHardwareDiagnostics.IsIpiTestReady(cpu))
             {
-                Write("[SMP] FAIL IPI: CPU=" + cpu + " did not arm its local test IDT.");
+                Write("[SMP] FAIL IPI: CPU=" + cpu + " did not confirm IPI readiness.");
                 success = false;
                 continue;
             }
@@ -405,7 +409,7 @@ internal static partial class SmpCommands
         Write("[SMP] Spurious APIC vectors=" + SmpHardwareDiagnostics.IpiSpuriousReceivedCount
             + " (before=" + spuriousBefore + ").");
         Write("[SMP] " + (success ? "PASS" : "FAIL")
-            + " native hardware IPI delivery; managed SMP and AP-local timers remain disabled.");
+            + " targeted hardware IPI delivery (vector 0xF1).");
         return success;
     }
 

@@ -43,7 +43,12 @@ internal class Thread
             }
         }
 
-        // Boot/idle thread: runs on the bootloader-provided stack.
+        // Only the bootstrap processor may use BootStack. Returning its bounds
+        // on an AP would make the GC inspect CPU 0's stack as if it were local.
+        if (CosmosFeatures.SchedulerEnabled && SchedulerManager.GetCurrentCpuId() != 0u)
+        {
+            Panic.Halt("SMP: secondary CPU has no registered managed stack.");
+        }
         pStackHigh = (nint)BootStack.Top;
         pStackLow = pStackHigh - (nint)BootStack.Size;
     }

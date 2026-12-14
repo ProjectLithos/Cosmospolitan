@@ -8,11 +8,8 @@ extern uint32_t __cosmos_runtime_install_ap_gs(uint32_t limine_index);
 /*
  * First-stage x86-64 application-processor execution.
  *
- * APs execute only freestanding native code. Running CoreLib, managed
- * delegates, GC or the scheduler on them is NOT safe until each CPU has its
- * own runtime thread state, interrupt/TLS setup and GC rendezvous support.
- * This module proves real AP execution by dispatching independent work and
- * publishing an atomic result from each AP. It does not claim managed SMP.
+ * APs start on native stacks. After the runtime handoff, their LAPIC
+ * timers service the same one-slot mailboxes before scheduler dispatch.
  */
 
 #define COSMOS_SMP_MAX_CPUS 64u
@@ -700,7 +697,11 @@ static void cosmos_capture_interrupt_prerequisites(uint32_t index)
                          : "a"(1u), "c"(0u));
     uint32_t features = ((edx >> 9) & 1u) | (((ecx >> 21) & 1u) << 1);
     __asm__ __volatile__("sidt %0" : "=m"(idtr));
-    __asm__ __volatile__("pushfq; popq %0" : "=r"(flags) :: "memory");
+    /* PUSHFQ writes below RSP. Keep it clear of the 128-byte SysV red
+     * zone, which can contain the base of the packed SIDT output. LEA
+     * leaves RFLAGS unchanged. No memory operands use the temporary RSP. */
+    __asm__ __volatile__("leaq -128(%%rsp), %%rsp; pushfq; popq %0; "
+                         "leaq 128(%%rsp), %%rsp" : "=r"(flags) :: "memory");
     __atomic_store_n(&s_irq_features[index], features, __ATOMIC_RELAXED);
     __atomic_store_n(&s_irq_idtr_base[index], idtr.base, __ATOMIC_RELAXED);
     __atomic_store_n(&s_irq_idtr_limit[index], (uint32_t)idtr.limit, __ATOMIC_RELAXED);
@@ -761,19 +762,23 @@ static _Alignas(16) unsigned char s_managed_ap_stack[COSMOS_SMP_MAX_CPUS - 1u][C
 static struct cosmos_ipi_idtr s_managed_idtr;
 static void (*s_managed_entry)(uint32_t, uintptr_t, uintptr_t);
 static uint32_t s_managed_arrived;
+/* Exactly one confirmed registration per secondary processor. */
+static uint32_t s_managed_arrived_cpu[COSMOS_SMP_MAX_CPUS];
 static uint32_t s_managed_release;
 
 extern uint32_t __cosmos_smp_current_logical_cpu_id(void);
 extern uint32_t __cosmos_smp_discovered_count(void);
-extern void __cosmos_runtime_set_managed_ready(uint32_t logical);
+extern uint32_t __cosmos_runtime_try_set_managed_ready(uint32_t logical);
 extern uint32_t __cosmos_runtime_ap_handoff_preflight(uint32_t source);
 extern uint32_t __cosmos_runtime_ap_prepare_thread_context109(uint32_t source);
 extern uint32_t __cosmos_runtime_ap_handoff_status(uint32_t logical);
 extern uint32_t __cosmos_runtime_ap_thread_context_state109(uint32_t logical);
 
 __attribute__((naked, noreturn))
-static void cosmos_enter_managed_ap(void (*entry)(uint32_t, uintptr_t, uintptr_t),
-                                   uint32_t logical, uintptr_t base, uintptr_t size)
+static void cosmos_enter_managed_ap(void (*entry)(uint32_t, uintptr_t, uintptr_t) __attribute__((unused)),
+                                   uint32_t logical __attribute__((unused)),
+                                   uintptr_t base __attribute__((unused)),
+                                   uintptr_t size __attribute__((unused)))
 {
     __asm__ volatile(
         "mov %rdi, %rax\n"
@@ -790,8 +795,24 @@ static void cosmos_enter_managed_ap(void (*entry)(uint32_t, uintptr_t, uintptr_t
 
 void __cosmos_smp_ap_scheduler_ready(uint32_t logical)
 {
-    __cosmos_runtime_set_managed_ready(logical);
-    __atomic_add_fetch(&s_managed_arrived, 1u, __ATOMIC_RELEASE);
+    /* A rejected or duplicate registration must never satisfy the BSP's
+     * startup barrier. In particular, a CPU is not managed-ready merely
+     * because it entered the native trampoline. */
+    const uint32_t count = __cosmos_smp_discovered_count();
+    if (logical == 0u || logical >= count || logical >= COSMOS_SMP_MAX_CPUS ||
+        __cosmos_smp_current_logical_cpu_id() != logical ||
+        __cosmos_runtime_try_set_managed_ready(logical) != 1u)
+    {
+        for (;;) cosmos_pause();
+    }
+    uint32_t expected = 0u;
+    if (!__atomic_compare_exchange_n(&s_managed_arrived_cpu[logical],
+                                     &expected, 1u, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    {
+        for (;;) cosmos_pause();
+    }
+    __atomic_add_fetch(&s_managed_arrived, 1u, __ATOMIC_ACQ_REL);
     while (!__atomic_load_n(&s_managed_release, __ATOMIC_ACQUIRE))
         cosmos_pause();
 }
@@ -808,6 +829,8 @@ uint32_t __cosmos_smp_start_managed(void (*entry)(uint32_t, uintptr_t, uintptr_t
     if (__atomic_load_n(&s_managed_entry, __ATOMIC_ACQUIRE) != 0)
         return 0u; /* Never overwrite an outstanding request. */
     __asm__ volatile("sidt %0" : "=m"(s_managed_idtr));
+    if (!s_managed_idtr.address || s_managed_idtr.limit != 256u * sizeof(struct cosmos_idt_gate) - 1u)
+        return 0u;
     __atomic_store_n(&s_managed_entry, entry, __ATOMIC_RELEASE);
     const uint32_t expected = count - 1u;
     for (uint32_t attempt = 0; attempt < 100000000u; ++attempt)
@@ -824,6 +847,148 @@ uint32_t __cosmos_smp_start_managed(void (*entry)(uint32_t, uintptr_t, uintptr_t
      * experimental and should not be invoked by the recovery boot path. */
     __atomic_store_n(&s_managed_entry, 0, __ATOMIC_RELEASE);
     return 0u;
+}
+#endif
+
+static int cosmos_mailbox_free(uint32_t index);
+
+/* Single consumer. Before handoff the boot loop owns the mailbox.
+ * After handoff only the local LAPIC timer calls this, with IF clear. */
+static void cosmos_service_mailbox(uint32_t index)
+{
+    /* Only this CPU's mailbox can wake it with work. Other CPU requests
+     * cannot overwrite or disturb this CPU's pending workload. */
+    uint64_t epoch = __atomic_load_n(&s_mailbox_epoch[index], __ATOMIC_ACQUIRE);
+    if (epoch != __atomic_load_n(&s_cpus[index].finished_epoch, __ATOMIC_ACQUIRE))
+    {
+        uint32_t kind = __atomic_load_n(&s_mailbox_kind[index], __ATOMIC_RELAXED);
+        uint64_t digest;
+        if (kind == 2u)
+        {
+            /* Software interrupt executes on this AP with IF=0; the
+             * handler's atomic counter is changed by IRETQ completion. */
+            if (__atomic_load_n(&s_softirq_ready[index], __ATOMIC_ACQUIRE) == 0u)
+                digest = UINT64_MAX;
+            else
+            {
+#if defined(__x86_64__)
+                __asm__ __volatile__("int $0xf2" ::: "memory");
+                digest = cosmos_current_apic_id();
+#else
+                digest = UINT64_MAX;
+#endif
+            }
+        }
+        else if (kind == 3u)
+        {
+            digest = cosmos_ap_heap_probe(index, epoch);
+        }
+        else if (kind == 1u)
+        {
+            /* All APs contend on one shared cache line. A non-atomic
+             * increment would lose updates and fail the kernel test. */
+            for (uint32_t n = 0; n < COSMOS_SMP_ATOMIC_ITERATIONS; n++)
+                __atomic_fetch_add(&s_atomic_total, 1u, __ATOMIC_RELAXED);
+            __atomic_store_n(&s_atomic_done[index],
+                             COSMOS_SMP_ATOMIC_ITERATIONS, __ATOMIC_RELAXED);
+            digest = COSMOS_SMP_ATOMIC_ITERATIONS;
+        }
+        else
+            digest = cosmos_work(s_cpus[index].processor_id, epoch);
+        __atomic_store_n(&s_cpus[index].digest, digest, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&s_completed_jobs[index], 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_cpus[index].finished_epoch, epoch, __ATOMIC_RELEASE);
+    }
+}
+
+#if defined(__x86_64__)
+/* Preserve scheduler vectors and exception gates. Never modify the BSP IDT
+ * or load the native-only fatal-handler table on a running scheduler. */
+static struct cosmos_idt_gate s_scheduler_idt[COSMOS_SMP_MAX_CPUS][256]
+    __attribute__((aligned(16)));
+
+static void cosmos_prepare_scheduler_idt(uint32_t index, uint16_t selector)
+{
+    struct cosmos_idt_gate *table = s_scheduler_idt[index];
+    const struct cosmos_idt_gate *source =
+        (const struct cosmos_idt_gate *)(uintptr_t)s_managed_idtr.address;
+    for (uint32_t i = 0; i < 256u; ++i)
+        table[i] = source[i];
+    cosmos_set_idt_gate(&table[COSMOS_SMP_TEST_VECTOR],
+                        (uintptr_t)cosmos_smp_ipi_handler, selector);
+    table[COSMOS_SMP_SOFT_VECTOR] = s_ap_test_idt[index][COSMOS_SMP_SOFT_VECTOR];
+}
+
+/* Called from a running worker. A migration between CPUID and SIDT
+ * could mix observations, so mask local interrupts only for this sample.
+ * Restore the caller's IF before doing the read-only table comparisons. */
+uint32_t __cosmos_smp_sample_worker(void)
+{
+    struct cosmos_ipi_idtr live;
+    uint64_t flags;
+    __asm__ volatile("leaq -128(%%rsp), %%rsp; pushfq; popq %0; "
+                     "leaq 128(%%rsp), %%rsp; cli" : "=r"(flags) :: "memory");
+    const uint32_t logical = __cosmos_smp_current_logical_cpu_id();
+    __asm__ volatile("sidt %0" : "=m"(live) :: "memory");
+    if (flags & (1ULL << 9)) __asm__ volatile("sti" ::: "memory");
+
+    uint32_t count = __cosmos_smp_discovered_count();
+    if (logical >= count || count > COSMOS_SMP_MAX_CPUS ||
+        live.limit != sizeof(s_scheduler_idt[0]) - 1u || !live.address)
+        return UINT32_MAX;
+    if (logical == 0u)
+        return (count == 1u || live.address == s_managed_idtr.address)
+            ? 0u : UINT32_MAX;
+    uint32_t index = logical <= s_bsp_index ? logical - 1u : logical;
+    if (index >= count || live.address != (uintptr_t)s_scheduler_idt[index] ||
+        !__atomic_load_n(&s_managed_arrived_cpu[logical], __ATOMIC_ACQUIRE))
+        return UINT32_MAX;
+    return logical;
+}
+
+uint32_t __cosmos_smp_boot_idt_matches(uint32_t index)
+{
+    if (index >= COSMOS_SMP_MAX_CPUS || index >= __cosmos_smp_discovered_count() ||
+        index == s_bsp_index || !__atomic_load_n(&s_irq_snapshot[index], __ATOMIC_ACQUIRE))
+        return 0u;
+    return s_irq_idtr_base[index] == (uintptr_t)s_ap_test_idt[index] &&
+           s_irq_idtr_limit[index] == sizeof(s_ap_test_idt[index]) - 1u;
+}
+
+void __cosmos_smp_service_managed(uint32_t logical)
+{
+    if (!logical || logical >= COSMOS_SMP_MAX_CPUS ||
+        !__atomic_load_n(&s_managed_arrived_cpu[logical], __ATOMIC_ACQUIRE))
+        return;
+    /* Invert the logical numbering that puts the BSP first. */
+    uint32_t index = logical <= s_bsp_index ? logical - 1u : logical;
+    if (index >= __cosmos_smp_discovered_count()) return;
+    if (__atomic_load_n(&s_ipi_enable_requested, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&s_ipi_ready[index], __ATOMIC_RELAXED))
+    {
+        uint32_t backend = __atomic_load_n(&s_ipi_backend, __ATOMIC_ACQUIRE);
+        if (((backend == 1u && cosmos_x2apic_active()) ||
+             (backend == 2u && cosmos_xapic_active())) &&
+            cosmos_current_apic_id() == s_cpus[index].lapic_id)
+            __atomic_store_n(&s_ipi_ready[index], 1u, __ATOMIC_RELEASE);
+    }
+    if (cosmos_mailbox_free(index) ||
+        cosmos_current_apic_id() != s_cpus[index].lapic_id) return;
+
+    /* F2 can explicitly request a nested breakpoint. Keep the managed
+     * debugger gate intact outside this CPU-local diagnostic. */
+    if (__atomic_load_n(&s_mailbox_kind[index], __ATOMIC_RELAXED) == 2u)
+    {
+        struct cosmos_idt_gate *bp = &s_scheduler_idt[index][COSMOS_SMP_BP_VECTOR104];
+        struct cosmos_idt_gate saved = *bp;
+        *bp = s_ap_test_idt[index][COSMOS_SMP_BP_VECTOR104];
+        __asm__ volatile("" ::: "memory");
+        cosmos_service_mailbox(index);
+        *bp = saved;
+        __asm__ volatile("" ::: "memory");
+        return;
+    }
+    cosmos_service_mailbox(index);
 }
 #endif
 
@@ -847,7 +1012,6 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
     __atomic_store_n(&s_cpus[index].started, 1u, __ATOMIC_RELEASE);
     __atomic_add_fetch(&s_online, 1u, __ATOMIC_ACQ_REL);
 
-    uint64_t observed_epoch = 0;
     for (;;)
     {
         uint32_t gs_ready = __cosmos_runtime_install_ap_gs(index);
@@ -867,7 +1031,13 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
                 __cosmos_runtime_ap_handoff_status(logical) == 1u &&
                 __cosmos_runtime_ap_thread_context_state109(logical) == 1u)
             {
-                __asm__ volatile("cli; lidt %0" :: "m"(s_managed_idtr) : "memory");
+                uint16_t selector;
+                __asm__ volatile("cli; movw %%cs, %0" : "=r"(selector) :: "memory");
+                cosmos_prepare_scheduler_idt(index, selector);
+                struct cosmos_ipi_idtr local = {
+                    s_managed_idtr.limit, (uintptr_t)s_scheduler_idt[index]
+                };
+                __asm__ volatile("lidt %0" :: "m"(local) : "memory");
                 cosmos_enter_managed_ap(entry, logical,
                     (uintptr_t)s_managed_ap_stack[logical - 1u], COSMOS_AP_STACK_SIZE);
             }
@@ -907,55 +1077,8 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
                 continue;
             }
         }
-        /* Only this CPU's mailbox can wake it with work. Other CPU requests
-         * cannot overwrite or disturb this CPU's pending workload. */
-        uint64_t epoch = __atomic_load_n(&s_mailbox_epoch[index], __ATOMIC_ACQUIRE);
-        if (epoch != observed_epoch)
-        {
-            uint32_t kind = __atomic_load_n(&s_mailbox_kind[index], __ATOMIC_RELAXED);
-            uint64_t digest;
-            if (kind == 2u)
-            {
-                /* Software interrupt executes on this AP with IF=0; the
-                 * handler's atomic counter is changed by IRETQ completion. */
-                if (__atomic_load_n(&s_softirq_ready[index], __ATOMIC_ACQUIRE) == 0u)
-                    digest = UINT64_MAX;
-                else
-                {
-#if defined(__x86_64__)
-                    __asm__ __volatile__("int $0xf2" ::: "memory");
-                    digest = cosmos_current_apic_id();
-#else
-                    digest = UINT64_MAX;
-#endif
-                }
-            }
-            else if (kind == 3u)
-            {
-                digest = cosmos_ap_heap_probe(index, epoch);
-            }
-            else if (kind == 1u)
-            {
-                /* All APs contend on one shared cache line. A non-atomic
-                 * increment would lose updates and fail the kernel test. */
-                for (uint32_t n = 0; n < COSMOS_SMP_ATOMIC_ITERATIONS; n++)
-                    __atomic_fetch_add(&s_atomic_total, 1u, __ATOMIC_RELAXED);
-                __atomic_store_n(&s_atomic_done[index],
-                                 COSMOS_SMP_ATOMIC_ITERATIONS, __ATOMIC_RELAXED);
-                digest = COSMOS_SMP_ATOMIC_ITERATIONS;
-            }
-            else
-                digest = cosmos_work(s_cpus[index].processor_id, epoch);
-            __atomic_store_n(&s_cpus[index].digest, digest, __ATOMIC_RELAXED);
-            __atomic_add_fetch(&s_completed_jobs[index], 1u, __ATOMIC_RELAXED);
-            __atomic_store_n(&s_cpus[index].finished_epoch, epoch, __ATOMIC_RELEASE);
-            observed_epoch = epoch;
-        }
-        else
-        {
-            /* Mailbox remains polled: hardware IPI wakeup is diagnostic-only. */
-            cosmos_pause();
-        }
+        cosmos_service_mailbox(index);
+        cosmos_pause();
     }
 }
 

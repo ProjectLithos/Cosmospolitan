@@ -227,7 +227,11 @@ public static class SchedulerManager
     /// <paramref name="cpuId"/> is not a managed CPU and the scheduler is
     /// ready. Before it is ready this returns null for any value.
     /// </exception>
-    public static PerCpuState? GetCpuState(uint cpuId) => s_cpuStates?[cpuId];
+    public static PerCpuState? GetCpuState(uint cpuId)
+    {
+        PerCpuState[]? states = s_cpuStates;
+        return states is not null && cpuId < (uint)states.Length ? states[cpuId] : null;
+    }
 
     /// <summary>
     /// The scheduling state of the CPU running this code, or
@@ -235,7 +239,7 @@ public static class SchedulerManager
     /// a policy is handed the <see cref="PerCpuState"/> it operates on by
     /// every hook, so it never has to ask which CPU it is on.
     /// </summary>
-    internal static PerCpuState? CurrentCpuState => s_cpuStates?[GetCurrentCpuId()];
+    internal static PerCpuState? CurrentCpuState => GetCpuState(GetCurrentCpuId());
 
     /// <summary>
     /// Returns the per-CPU state array, or <see langword="null"/> before
