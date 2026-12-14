@@ -30,6 +30,10 @@ namespace Cosmos.Kernel.System.Diagnostics;
 /// </summary>
 public static class SchedulerDiagnostics
 {
+    /// <summary>Park the calling diagnostic worker and resume it on a different CPU.</summary>
+    public static bool TryMoveDiagnosticWorker(uint target)
+        => SchedulerManager.TryMoveDiagnosticWorker(target);
+
     /// <summary>
     /// Nanoseconds per millisecond, for converting the nanosecond figures
     /// reported here into milliseconds.

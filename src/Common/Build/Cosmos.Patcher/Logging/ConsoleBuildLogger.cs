@@ -11,8 +11,7 @@ public sealed class ConsoleBuildLogger : IBuildLogger
     // Build-time IL dumps can span hundreds of thousands of lines. They are
     // useful for a diagnostic review, but should never flood the build console.
     // Each patcher process writes its own file to avoid interleaved writes from
-    // parallel MSBuild tasks. BuildCosmos-Windows.ps1 merges those files at the
-    // end of a build into Logs/BuildDebugOutput.txt.
+    // parallel MSBuild tasks. Write directly to the repository Logs directory.
     private static readonly object DebugSync = new();
     private static StreamWriter? DebugWriter;
 
@@ -25,16 +24,33 @@ public sealed class ConsoleBuildLogger : IBuildLogger
         }
     }
 
+    private static string Resolve(string file)
+    {
+        string? root = Environment.GetEnvironmentVariable("COSMOS_PATCHER_DEBUG_DIR");
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            root = Path.Combine(Environment.CurrentDirectory, "Logs");
+            foreach (string origin in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+            {
+                DirectoryInfo? current = new DirectoryInfo(origin);
+                while (current is not null && !File.Exists(Path.Combine(current.FullName, "cosmos.slnx")))
+                {
+                    current = current.Parent;
+                }
+                if (current is not null)
+                {
+                    root = Path.Combine(current.FullName, "Logs");
+                    break;
+                }
+            }
+        }
+        Directory.CreateDirectory(root);
+        return Path.Combine(root, Path.GetFileName(file));
+    }
+
     private static StreamWriter OpenDebugWriter()
     {
-        string? logDirectory = Environment.GetEnvironmentVariable("COSMOS_PATCHER_DEBUG_DIR");
-        if (string.IsNullOrWhiteSpace(logDirectory))
-        {
-            logDirectory = Path.Combine(Environment.CurrentDirectory, "Logs", "PatcherDebug");
-        }
-
-        Directory.CreateDirectory(logDirectory);
-        string logFile = Path.Combine(logDirectory, $"Patcher-{Environment.ProcessId}.log");
+        string logFile = Resolve($"Patcher-{Environment.ProcessId}.log");
         // AutoFlush preserves the trace if patching fails before normal exit.
         return new StreamWriter(
             new FileStream(logFile, FileMode.Append, FileAccess.Write, FileShare.Read,

@@ -34,7 +34,7 @@
       <!-- Default compiler flags -->
       <CCCompilerFlags Condition="'$(CCCompilerFlags)' == ''">-O2 -fno-stack-protector -nostdinc -fno-builtin</CCCompilerFlags>
       <!-- Architecture-specific flags with target for cross-compilation -->
-      <CCCompilerFlags Condition="'$(TargetArchitecture)' == 'x64'">$(CCCompilerFlags) --target=x86_64-elf -DARCH_X64 -m64 -mcmodel=kernel -fno-PIC -ffreestanding</CCCompilerFlags>
+      <CCCompilerFlags Condition="'$(TargetArchitecture)' == 'x64'">$(CCCompilerFlags) --target=x86_64-elf -DARCH_X64 -m64 -mno-red-zone -mcmodel=kernel -fno-PIC -ffreestanding</CCCompilerFlags>
       <CCCompilerFlags Condition="'$(TargetArchitecture)' == 'arm64'">$(CCCompilerFlags) --target=aarch64-none-elf -DARCH_ARM64 -march=armv8-a -mcmodel=large -fno-PIC -ffreestanding -mno-outline-atomics</CCCompilerFlags>
     </PropertyGroup>
 

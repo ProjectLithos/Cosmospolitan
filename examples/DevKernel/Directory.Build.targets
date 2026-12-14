@@ -7,4 +7,13 @@
   <Target Name="CosmosVerifySmpCommands" BeforeTargets="CoreCompile">
     <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\VerifySmpCommandSources144.ps1&quot; -Repository &quot;$(MSBuildThisFileDirectory)..\..&quot;" />
   </Target>
+  <!-- The locally cached CC package can predate the kernel-safe x64 flags. -->
+  <Target Name="CosmosDisableX64RedZone" BeforeTargets="BuildCC"
+          Condition="'$(CosmosArch)' == 'x64' or '$(RuntimeIdentifier)' == 'linux-x64'">
+    <PropertyGroup>
+      <CCCompilerFlags Condition="'$(CCCompilerFlags)' == ''">-O2 -fno-stack-protector -nostdinc -fno-builtin</CCCompilerFlags>
+      <CCCompilerFlags>$(CCCompilerFlags) -mno-red-zone</CCCompilerFlags>
+    </PropertyGroup>
+    <Message Importance="high" Text="[SMP] x64 kernel C flags: $(CCCompilerFlags)" />
+  </Target>
 </Project>

@@ -26,6 +26,7 @@ void tick(void)
     __cosmos_smp_service_managed(__cosmos_smp_current_logical_cpu_id());
     LAPIC(0xb0)=0;
 }
+static uint32_t sampled;
 static void secondary(uint32_t logical, uintptr_t base, uintptr_t size)
 {
     uintptr_t sp;
@@ -38,7 +39,10 @@ static void secondary(uint32_t logical, uintptr_t base, uintptr_t size)
     LAPIC(0x380)=300000;
     __cosmos_smp_ap_scheduler_ready(logical);
     __asm__ volatile("sti" ::: "memory");
-    CHECK(__cosmos_smp_sample_worker()==logical);
+    for(unsigned k=0;k<50000;k++) {
+        CHECK(__cosmos_smp_sample_worker()==logical);
+    }
+    __atomic_add_fetch(&sampled,1u,__ATOMIC_RELEASE);
     for (;;) __asm__ volatile("hlt");
 }
 static void verify(uint32_t n)
@@ -146,6 +150,8 @@ void boot(unsigned id)
     logline("Online");
     CHECK(__cosmos_smp_start_managed(secondary));
     CHECK(__cosmos_smp_sample_worker()==0);
+    WAIT(__atomic_load_n(&sampled,__ATOMIC_ACQUIRE)==n-1);
+    if(n>1) logline("PASS 50000 live IDT checks per AP under timer load");
     struct cosmos_ipi_idtr wrong={4095,(uintptr_t)s_ap_test_idt[s_bsp_index]};
     if(n>1) {
         __asm__ volatile("lidt %0"::"m"(wrong):"memory");

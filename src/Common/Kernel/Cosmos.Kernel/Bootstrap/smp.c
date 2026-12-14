@@ -921,7 +921,9 @@ static void cosmos_prepare_scheduler_idt(uint32_t index, uint16_t selector)
 
 /* Called from a running worker. A migration between CPUID and SIDT
  * could mix observations, so mask local interrupts only for this sample.
- * Restore the caller's IF before doing the read-only table comparisons. */
+ * Complete the comparisons before restoring IF. SIDT can write its
+ * ten bytes below RSP on older builds that allow the SysV red zone.
+ * A timer interrupt there can overwrite a live, unchecked snapshot. */
 uint32_t __cosmos_smp_sample_worker(void)
 {
     struct cosmos_ipi_idtr live;
@@ -930,20 +932,28 @@ uint32_t __cosmos_smp_sample_worker(void)
                      "leaq 128(%%rsp), %%rsp; cli" : "=r"(flags) :: "memory");
     const uint32_t logical = __cosmos_smp_current_logical_cpu_id();
     __asm__ volatile("sidt %0" : "=m"(live) :: "memory");
-    if (flags & (1ULL << 9)) __asm__ volatile("sti" ::: "memory");
-
-    uint32_t count = __cosmos_smp_discovered_count();
-    if (logical >= count || count > COSMOS_SMP_MAX_CPUS ||
-        live.limit != sizeof(s_scheduler_idt[0]) - 1u || !live.address)
-        return UINT32_MAX;
-    if (logical == 0u)
-        return (count == 1u || live.address == s_managed_idtr.address)
-            ? 0u : UINT32_MAX;
-    uint32_t index = logical <= s_bsp_index ? logical - 1u : logical;
-    if (index >= count || live.address != (uintptr_t)s_scheduler_idt[index] ||
-        !__atomic_load_n(&s_managed_arrived_cpu[logical], __ATOMIC_ACQUIRE))
-        return UINT32_MAX;
-    return logical;
+    const uint32_t count = __cosmos_smp_discovered_count();
+    uint32_t result = UINT32_MAX;
+    if (logical < count && count <= COSMOS_SMP_MAX_CPUS &&
+        live.limit == sizeof(s_scheduler_idt[0]) - 1u && live.address)
+    {
+        if (logical == 0u)
+        {
+            if (count == 1u || live.address == s_managed_idtr.address)
+                result = 0u;
+        }
+        else
+        {
+            uint32_t index = logical <= s_bsp_index ? logical - 1u : logical;
+            if (index < count && live.address == (uintptr_t)s_scheduler_idt[index] &&
+                __atomic_load_n(&s_managed_arrived_cpu[logical], __ATOMIC_ACQUIRE))
+                result = logical;
+        }
+    }
+    /* Require the final result in a register before STI, even with LTO. */
+    if (flags & (1ULL << 9))
+        __asm__ volatile("sti" : "+r"(result) :: "memory");
+    return result;
 }
 
 uint32_t __cosmos_smp_boot_idt_matches(uint32_t index)

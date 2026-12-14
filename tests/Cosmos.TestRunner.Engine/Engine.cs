@@ -223,6 +223,8 @@ public partial class Engine
             baseUartLogPath = Path.Combine(dir, $"{stem}-{profile.Name}{ext}");
         }
 
+        baseUartLogPath = HostLogs.Resolve(baseUartLogPath);
+
         // Detect if this is a network test kernel
         bool enableNetworkTesting = _config.KernelProjectPath.Contains("Network", StringComparison.OrdinalIgnoreCase);
 

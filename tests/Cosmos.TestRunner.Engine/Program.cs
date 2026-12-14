@@ -86,7 +86,7 @@ class Program
             // Save UART log
             if (!string.IsNullOrEmpty(results.UartLog))
             {
-                string uartLogFile = "uart-output.log";
+                string uartLogFile = HostLogs.Resolve("uart-output.log");
                 await File.WriteAllTextAsync(uartLogFile, results.UartLog);
                 Console.WriteLine($"\nUART log saved to: {uartLogFile}");
             }

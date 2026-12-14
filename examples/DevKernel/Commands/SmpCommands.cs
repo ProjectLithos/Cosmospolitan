@@ -6,8 +6,7 @@ using DevKernel.Shell;
 namespace DevKernel.Commands;
 
 /// <summary>
-/// Physical CPU bring-up and native work diagnostics. The native processors
-/// are real execution contexts but are NOT yet managed scheduler targets.
+/// Native and managed multicore diagnostics.
 /// </summary>
 internal static partial class SmpCommands
 {
@@ -15,6 +14,20 @@ internal static partial class SmpCommands
 
     public static void Register(CommandShell shell)
     {
+        shell.Register("SMP", new ShellCommand
+        {
+            Name = "smpmigrate",
+            Usage = "smpmigrate",
+            Description = "Move a managed worker across every CPU and back",
+            Execute = static (context, args) => MigrationProbe(),
+        });
+        shell.Register("SMP", new ShellCommand
+        {
+            Name = "smpsoak",
+            Usage = "smpsoak",
+            Description = "Exercise uneven managed work, lock contention and repeated collection",
+            Execute = static (context, args) => SoakProbe(),
+        });
         shell.Register("SMP", new ShellCommand
         {
             Name = "smpthreads",

@@ -641,6 +641,10 @@ public static class SchedulerManager
         // first start), the same order MarkSleeping keeps for
         // OnThreadBlocked. Interrupts are masked, so nothing observes the
         // thread queued but not yet Ready.
+        if (ReferenceEquals(s_moveProbe, thread))
+        {
+            s_moveProbe = null;
+        }
         s_currentScheduler!.OnThreadReady(state, thread);
 
         // Only set to Ready if not a new thread (Created).
@@ -997,6 +1001,80 @@ public static class SchedulerManager
 
     // ========== Load Balancing ==========
 
+    // A single opt-in round trip. Only the caller can request its own move.
+    // All fields are protected by s_globalLock. The ordinary timeout path
+    // wakes the worker on its original CPU if the transfer cannot complete.
+    private static SchedulerThread? s_moveProbe;
+    private static uint s_moveTarget;
+
+    internal static bool TryMoveDiagnosticWorker(uint target)
+    {
+        if (!InternalCpu.InterruptsEnabled)
+        {
+            return false;
+        }
+
+        SchedulerThread worker;
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            uint source = GetCurrentCpuId();
+            if (!s_enabled || s_currentScheduler is not Stride.StrideScheduler ||
+                s_cpuStates is null || source >= s_cpuCount || target >= s_cpuCount ||
+                source == target || s_moveProbe is not null ||
+                s_cpuStates[target].IdleThread is null)
+            {
+                return false;
+            }
+
+            SchedulerThread? current = s_cpuStates[source].CurrentThread;
+            if (current is null || current.CpuId != source || current.IsIdle ||
+                current.State != SchedulerThreadState.Running ||
+                (current.Flags & (SchedulerThreadFlags.Managed | SchedulerThreadFlags.Pinned))
+                    != SchedulerThreadFlags.Managed)
+            {
+                return false;
+            }
+
+            worker = current;
+            worker.WakeupTime = GetTimestamp() + (ulong)Stopwatch.Frequency;
+            s_currentScheduler.OnThreadBlocked(s_cpuStates[source], worker);
+            worker.State = SchedulerThreadState.Sleeping;
+            s_moveTarget = target;
+            s_moveProbe = worker;
+        }
+
+        Park(worker);
+        return worker.CpuId == target && GetCurrentCpuId() == target &&
+            ReferenceEquals(CurrentCpuState?.CurrentThread, worker);
+    }
+
+    // Wait for a later hardware tick on the SOURCE. Updating CurrentThread
+    // alone does not guarantee that the interrupt epilogue has left the old stack.
+    private static void CompleteDiagnosticMoveLocked(PerCpuState source)
+    {
+        SchedulerThread? worker = s_moveProbe;
+        if (worker is null || worker.CpuId != source.CpuId ||
+            ReferenceEquals(source.CurrentThread, worker))
+        {
+            return;
+        }
+        if (worker.State != SchedulerThreadState.Sleeping)
+        {
+            s_moveProbe = null;
+            return;
+        }
+
+        s_moveProbe = null;
+        if (worker.StackPointer != 0 && s_moveTarget < s_cpuCount &&
+            (worker.Flags & SchedulerThreadFlags.Pinned) == 0 &&
+            s_currentScheduler is Stride.StrideScheduler && GetTimestamp() < worker.WakeupTime)
+        {
+            worker.CpuId = s_moveTarget;
+        }
+        worker.WakeupTime = 0;
+        ReadyThreadLocked(worker.CpuId, worker);
+    }
+
     /// <summary>
     /// Asks the installed scheduler to pick the best CPU for a new or
     /// migrating thread (<see cref="IScheduler.SelectCpu"/>).
@@ -1132,6 +1210,10 @@ public static class SchedulerManager
         bool needsReschedule;
         using (s_globalLock.AcquireIrqSafe())
         {
+            if (s_moveProbe is not null)
+            {
+                CompleteDiagnosticMoveLocked(state);
+            }
             if (cpuId == 0)
             {
                 CheckSleepingThreads();
