@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "vm125.h"
+#include "vm128.h"
 
 /* One private L1 table. Region edits and teardown require a quiescent
  * root. Only additions of absent mappings may race during execution.
@@ -12,6 +13,7 @@ struct vm118 {
     unsigned capacity, count;
     struct vm118_region ranges[16];
     struct vm125 *cow;
+    struct vm128 *file;
     unsigned owner[64]; /* zero or virtual page index, immutable until teardown */
 };
 
@@ -45,6 +47,7 @@ static inline int vm118_remove(struct vm118 *v,unsigned first)
 __attribute__((used,noinline,sysv_abi,target("general-regs-only")))
 static int vm118_fault(struct vm118 *v,uint64_t address,uint64_t error)
 {
+    if(v->file) return vm128_fault(v->file,v->pt,address,error);
     if(v->cow){
         if(address-v->base>=512ULL*4096) return 0;
         return vm125_write(v->cow,v->pt,(unsigned)((address-v->base)>>12),error);

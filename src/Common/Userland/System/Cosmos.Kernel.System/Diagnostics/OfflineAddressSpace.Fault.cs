@@ -354,23 +354,14 @@ internal static partial class RootSwitchProbe
 
 internal sealed partial class OfflineAddressSpace
 {
-    // The coordinator and each started worker hold a reference. A timed-out
-    // worker may still be using the source when the shell regains control.
+    // Each active worker leases the source frame directly. Close may race
+    // a delayed start, but a worker without a lease never uses Source.
     private sealed class SnapshotRun
     {
         internal readonly ProcessPageAccount Account = new();
-        internal int References = 1;
         internal int Arrived;
         internal int Cancel;
         internal ulong Source;
-
-        internal void DropReference()
-        {
-            if (Interlocked.Decrement(ref References) == 0)
-            {
-                Account.Close();
-            }
-        }
 
         internal bool Meet()
         {
@@ -405,6 +396,11 @@ internal sealed partial class OfflineAddressSpace
         Thread[] workers = new Thread[4];
         try
         {
+            if (!run.Account.TrySetLimit(1))
+            {
+                return 136;
+            }
+
             Frame? shared = run.Account.Allocate(1);
             if (shared == null)
             {
@@ -423,8 +419,16 @@ internal sealed partial class OfflineAddressSpace
                 uint target = (i & 1) == 0 ? first : second;
                 workers[i] = new Thread(() =>
                 {
+                    ProcessPageAccount.Lease? lease = null;
                     try
                     {
+                        lease = run.Account.Borrow(shared);
+                        if (lease == null)
+                        {
+                            results[slot] = 136;
+                            return;
+                        }
+
                         results[slot] = FaultOwner((uint)(7 + slot), out ids[slot], out _,
                             out actual[slot], target, run);
                     }
@@ -439,20 +443,14 @@ internal sealed partial class OfflineAddressSpace
                             Volatile.Write(ref run.Cancel, 1);
                         }
 
-                        run.DropReference();
+                        if (lease != null && !lease.Return())
+                        {
+                            results[slot] = 136;
+                        }
                     }
                 });
 
-                Interlocked.Increment(ref run.References);
-                try
-                {
-                    workers[i].Start();
-                }
-                catch
-                {
-                    run.DropReference();
-                    throw;
-                }
+                workers[i].Start();
 
                 if (i == 0)
                 {
@@ -502,7 +500,9 @@ internal sealed partial class OfflineAddressSpace
                     }
                 }
 
-                if (run.Account.Pages != 1 || Volatile.Read(ref run.References) != 1)
+                run.Account.Snapshot(out ulong sourcePages, out _, out _, out _, out _, out _,
+                    out int leases, out bool closed);
+                if (sourcePages != 1 || leases != 0 || closed)
                 {
                     return 136;
                 }
@@ -524,7 +524,7 @@ internal sealed partial class OfflineAddressSpace
         finally
         {
             Volatile.Write(ref run.Cancel, 1);
-            run.DropReference();
+            run.Account.Close();
         }
 
         return run.Account.Pages == 0 ? 1u : 138u;
@@ -544,6 +544,15 @@ internal sealed partial class OfflineAddressSpace
             return 75;
         }
 
+        // Refuse a demand allocation while the process is at its limit.
+        // The absent leaf must remain untouched. Allow one more frame and
+        // complete the original access in the same registered process.
+        if (!process.Account.TrySetLimit(baseline) || process.Account.Allocate(1) != null ||
+            !process.Account.TrySetLimit(baseline + 1))
+        {
+            return 140;
+        }
+
         // This path runs with the normal worker root, stack and interrupts.
         Frame? frame = process.Account.Allocate(1);
         if (frame == null)
@@ -555,6 +564,13 @@ internal sealed partial class OfflineAddressSpace
             frame.Physical == 0 || frame.Physical == process.Leaf || frame.Physical == process.First)
         {
             return 77;
+        }
+
+        if (!SchedulerManager.ProcessSnapshot(process.Index, out ulong owner, out _, out ulong live,
+            out _, out _) || owner != process.Id || live != baseline + 1 ||
+            process.Account.TrySetLimit(baseline))
+        {
+            return 141;
         }
 
         uint retry = RootSwitchProbe.DemandAccess(scratch.Physical, cpu, frame.Physical);
@@ -569,6 +585,15 @@ internal sealed partial class OfflineAddressSpace
             return 79;
         }
 
+        process.Account.Snapshot(out ulong now, out ulong peak, out _, out ulong pending,
+            out ulong denied, out ulong failed, out _, out bool closed);
+        if (now != baseline || peak != baseline + 1 || pending != 0 || denied == 0 ||
+            failed != 0 || closed || !SchedulerManager.ProcessSnapshot(process.Index, out owner,
+                out _, out live, out _, out _) || owner != process.Id || live != baseline)
+        {
+            return 142;
+        }
+
         return 80;
     }
 
@@ -579,7 +604,7 @@ internal sealed partial class OfflineAddressSpace
         uint target = uint.MaxValue) => FaultOwner(mode, out pid, out pages, out cpu, target, null);
 
     private static uint FaultOwner(uint mode, out ulong pid, out ulong pages, out uint cpu,
-        uint target, SnapshotRun? snapshot)
+        uint target, SnapshotRun? snapshot, FileWindow? file = null)
     {
         cpu = uint.MaxValue;
         pid = 0;
@@ -653,7 +678,11 @@ internal sealed partial class OfflineAddressSpace
                 return 63;
             }
 
-            if (snapshot != null)
+            if (file != null)
+            {
+                result = file.Exercise(process, scratch, pages);
+            }
+            else if (snapshot != null)
             {
                 if (mode <= 8 && !snapshot.Meet())
                 {
@@ -713,7 +742,7 @@ internal sealed partial class OfflineAddressSpace
             return detach;
         }
 
-        if (result != (snapshot != null ? 125u : mode == 6 ? 83u : mode == 4 ? 80u : mode == 3 ? 71u : mode == 2 ? 61u : 60u))
+        if (result != (file != null ? 180u : snapshot != null ? 125u : mode == 6 ? 83u : mode == 4 ? 80u : mode == 3 ? 71u : mode == 2 ? 61u : 60u))
         {
             return result == 1 ? 65u : result;
         }

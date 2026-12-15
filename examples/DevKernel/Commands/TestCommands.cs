@@ -139,6 +139,18 @@ internal static class TestCommands
         new("procreg", GroupKernel, "Concurrent processes, event replies, PID and ownership checks", ProcessRegistryTest, extended: true),
         new("proclife", GroupKernel, "Process IDs, shared pages and last-thread cleanup", ProcessLifetimeTest, extended: true),
         new("ipiboot", GroupKernel, "Read kernel IPI startup and current readiness", InterruptBootTest, extended: true),
+        new("vmbudget", GroupKernel, "Explicit only, shared frame pressure and sparse swap", BudgetTest, extended: true),
+        new("vmmarathon", GroupKernel, "Explicit only, four passes through all five storage workloads", MemoryMarathon, extended: true),
+        new("vmviews", GroupKernel, "Explicit only, shared views, private copies and fault restart", ViewTest, extended: true),
+        new("vmstorage", GroupKernel, "Explicit only, file, cache, swap and mapped views twice", StorageTest, extended: true),
+        new("vmcache", GroupKernel, "Explicit only, file reclaim and write retry", CacheTest, extended: true),
+        new("vmswap", GroupKernel, "Explicit only, anonymous spill and restore", SwapTest, extended: true),
+        new("vmpagersoak", GroupKernel, "Explicit only, four cache and swap cycles", PagerSoak, extended: true),
+        new("vmfile", GroupKernel, "Explicit only, file-backed pages on Users", FilePageTest, extended: true),
+        new("vmfilesoak", GroupKernel, "Explicit only, repeat file-backed paging four times", FilePageSoak, extended: true),
+        new("vmstats", GroupKernel, "Explicit only, live process page budgets and peaks", PageAccountReport, extended: true),
+        new("vmleases", GroupKernel, "Explicit only, delayed reclamation and final return", PageLeaseTest, extended: true),
+        new("vmpressure", GroupKernel, "Explicit only, compete for a bounded process page account", PagePressureTest, extended: true),
         new("vmfull", GroupKernel, "Explicit only, full VM regression and soak", FullMemoryTest, extended: true),
         new("vmall", GroupKernel, "Explicit only, all-CPU mapping replacement and retirement", AllTranslationTest, extended: true),
         new("vmsoak", GroupKernel, "Explicit only, repeat all-CPU mapping and cleanup", TranslationSoak, extended: true),
@@ -206,6 +218,18 @@ internal static class TestCommands
                 Execute = static (context, args) =>
                 {
                     if (!context.IsAdministrator && (string.Equals(args[0], "ring3", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmbudget", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmmarathon", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmviews", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmstorage", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmcache", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmswap", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmpagersoak", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmfile", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmfilesoak", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmstats", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmleases", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmpressure", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(args[0], "vmfull", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(args[0], "vmall", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(args[0], "vmsoak", StringComparison.OrdinalIgnoreCase) ||
@@ -355,7 +379,7 @@ internal static class TestCommands
                 {
                     if (item.Name != title) { continue; }
                 }
-                else if (item.Name == "ring3" || item.Name == "faultlife" || item.Name == "demandpage" || item.Name == "vmfull" || item.Name == "ipiboot" || item.Name == "vmall" || item.Name == "vmsoak" || item.Name == "vmshared" || item.Name == "vmpool" || item.Name == "vmcow" || item.Name == "vmcowsoak" || item.Name == "vmregions" || item.Name == "demandalloc" || (group is not null && !string.Equals(item.Group, group, StringComparison.OrdinalIgnoreCase))
+                else if (item.Name == "ring3" || item.Name == "faultlife" || item.Name == "demandpage" || item.Name == "vmbudget" || item.Name == "vmmarathon" || item.Name == "vmviews" || item.Name == "vmstorage" || item.Name == "vmcache" || item.Name == "vmswap" || item.Name == "vmpagersoak" || item.Name == "vmfile" || item.Name == "vmfilesoak" || item.Name == "vmstats" || item.Name == "vmleases" || item.Name == "vmpressure" || item.Name == "vmfull" || item.Name == "ipiboot" || item.Name == "vmall" || item.Name == "vmsoak" || item.Name == "vmshared" || item.Name == "vmpool" || item.Name == "vmcow" || item.Name == "vmcowsoak" || item.Name == "vmregions" || item.Name == "demandalloc" || (group is not null && !string.Equals(item.Group, group, StringComparison.OrdinalIgnoreCase))
                     || (!full && item.Extended))
                 {
                     continue;
@@ -874,13 +898,234 @@ internal static class TestCommands
         return Result.Check(available == count - 1 && (!requireBoot || verified == count - 1), summary);
     }
 
+    private static Result FilePageTest() => RunFilePages(1);
+
+    private static Result FilePageSoak() => RunFilePages(4);
+
+    private static Result BudgetTest() => RunFilePages(1, 6);
+
+    private static Result MemoryMarathon() => RunFilePages(20, 7);
+
+    private static Result ViewTest() => RunFilePages(1, 4);
+
+    private static Result StorageTest() => RunFilePages(8, 5);
+
+    private static Result CacheTest() => RunFilePages(1, 1);
+
+    private static Result SwapTest() => RunFilePages(1, 2);
+
+    private static Result PagerSoak() => RunFilePages(8, 3);
+
+    private static Result RunFilePages(int cycles, int workload = 0)
+    {
+        if (!FatBootstrap.UsersReady)
+        {
+            return Result.Skip("Users volume is not mounted");
+        }
+
+        for (int cycle = 1; cycle <= cycles; cycle++)
+        {
+            int kind = workload switch
+            {
+                3 => 1 + (cycle - 1) % 2,
+                4 => 3,
+                5 => (cycle - 1) % 4,
+                6 => 4,
+                7 => (cycle - 1) % 5,
+                _ => workload,
+            };
+            string path = kind == 4 ? "Users:/VM131.TMP" : kind == 0 ? "Users:/VM128.TMP" : kind == 3 ? "Users:/VM130.TMP" : "Users:/VM129.TMP";
+            string label = kind == 4 ? "[VMBUDGET]" : kind == 0 ? "[VMFILE]" : kind == 1 ? "[VMCACHE]" : kind == 2 ? "[VMSWAP]" : "[VMVIEWS]";
+            uint status = 9;
+            ulong pid = 0;
+            int reads = 0;
+            int writes = 0;
+            Thread worker = new(() =>
+            {
+                try
+                {
+                    status = kind == 0 ? MemoryDiagnostics.TestFilePages(out pid, out reads, out writes)
+                        : kind == 4 ? MemoryDiagnostics.TestWorkingSet(out pid, out reads, out writes)
+                        : kind == 3 ? MemoryDiagnostics.TestMappedViews(out pid, out reads, out writes)
+                        : MemoryDiagnostics.TestPager(kind == 2, out pid, out reads, out writes);
+                }
+                catch (Exception)
+                {
+                    status = 9;
+                }
+            });
+            worker.Start();
+            if (!worker.Join(kind >= 3 ? 90000 : 30000))
+            {
+                return Result.Fail("file worker timed out, check " + path + " after it exits");
+            }
+
+            WriteLine(label + " cycle " + cycle + "/" + cycles + " PID " + pid + " loads " + reads
+                + " writebacks " + writes + " status " + status);
+            if (status != 1)
+            {
+                return status switch
+                {
+                    160 => Result.Fail("file mapping parameters rejected"),
+                    165 => Result.Fail("file mapping or guard changed"),
+                    166 => Result.Fail("expected first-read fault missing"),
+                    167 => Result.Fail("file page was not accessed"),
+                    168 => Result.Fail("read-only protection mismatch"),
+                    169 => Result.Fail("unexpected dirty bit or fault"),
+                    170 => Result.Fail("file size or seek failed"),
+                    171 => Result.Fail("short page read"),
+                    172 => Result.Fail("unexpected file contents on reload"),
+                    173 => Result.Fail("page bytes or final-page padding changed"),
+                    174 => Result.Fail("writeback or flush failed"),
+                    175 => Result.Fail("failed to release file page"),
+                    176 => Result.Fail("file page budget or accounting mismatch"),
+                    181 => Result.Fail("cannot reopen scratch file"),
+                    182 => Result.Fail("initial file write or flush failed"),
+                    183 => Result.Fail("reopened length or read count incorrect"),
+                    184 => Result.Fail("reopened byte comparison failed"),
+                    185 => Result.Fail("Users directory unavailable"),
+                    186 => Result.Skip(path + " already exists, left untouched"),
+                    187 => Result.Fail("scratch file creation failed"),
+                    188 => Result.Fail("scratch file cleanup failed"),
+                    190 => Result.Fail("pin, permission or close invariant"),
+                    191 => Result.Fail("dirty page lost during failed eviction"),
+                    192 => Result.Fail("page-in or reclaim failed"),
+                    193 => Result.Fail("Ring 3 access or dirty bit mismatch"),
+                    194 => Result.Fail("page data or zero padding mismatch"),
+                    195 => Result.Fail("page lease return failed"),
+                    196 => Result.Fail("eviction, flush or trim count mismatch"),
+                    197 => Result.Fail("swap restore or discard failed"),
+                    198 => Result.Fail("resident set or load count mismatch"),
+                    199 => Result.Fail("quota, peak or outstanding lease mismatch"),
+                    201 => Result.Fail("mapping, range protection or alias visibility"),
+                    202 => Result.Fail("active view lease violation"),
+                    203 => Result.Fail("private copy or write restart failed"),
+                    204 => Result.Fail("shared view or read restart failed"),
+                    205 => Result.Fail("copy count, sync or eviction failed"),
+                    206 => Result.Fail("reloaded view isolation failed"),
+                    207 => Result.Fail("private discard or unmapped access failed"),
+                    208 => Result.Fail("view reuse or teardown failed"),
+                    209 => Result.Fail("view accounting failed"),
+                    210 => Result.Fail("corrupt private page accepted or restore failed"),
+                    211 => Result.Fail("budget or extent admission"),
+                    212 => Result.Fail("initial file leases"),
+                    213 => Result.Fail("pin blocking, resize or clean reclaim"),
+                    214 => Result.Fail("sparse page allocation"),
+                    215 => Result.Fail("swap exhaustion or retained dirty data"),
+                    216 => Result.Fail("old generation reload"),
+                    217 => Result.Fail("interrupted spill handling"),
+                    218 => Result.Fail("old slot preservation or retry"),
+                    219 => Result.Fail("zero-page suppression or slot reuse"),
+                    220 => Result.Fail("one-frame alternating access"),
+                    221 => Result.Fail("cross-mapping eviction or growth"),
+                    222 => Result.Fail("sparse restore mismatch"),
+                    223 => Result.Fail("slot retirement"),
+                    224 => Result.Fail("budget shutdown"),
+                    225 => Result.Fail("swap extent clearing"),
+                    226 => Result.Fail("budget accounting"),
+                    229 => Result.Fail("cross-page instruction or reload mismatch"),
+                    _ => Result.Fail("file mapping status " + status),
+                };
+            }
+
+            if (pid == 0 || (kind == 4 ? reads < 24 || writes != 18 : kind == 3 ? reads < 36 || writes < 18 :
+                reads != (kind == 0 ? 8 : kind == 1 ? 18 : 17) || writes != (kind == 0 ? 2 : kind == 1 ? 9 : 8)))
+            {
+                return Result.Fail("incomplete file mapping cycle");
+            }
+        }
+
+        if (workload == 6 || workload == 7)
+        {
+            return Result.Pass("working set, sparse swap, fault restart and cleanup across " + cycles + " cycles");
+        }
+
+        if (workload == 5)
+        {
+            return Result.Pass("two complete file, cache, swap and mapped view cycles");
+        }
+
+        if (workload != 0)
+        {
+            return Result.Pass("two-frame paging, eviction, reload and cleanup across " + cycles + " cycles");
+        }
+
+        return Result.Pass("file-backed paging, private discard, shared flush and cleanup across "
+            + cycles + " cycles");
+    }
+
+    private static Result PageLeaseTest()
+    {
+        uint status = MemoryDiagnostics.TestPageLeases();
+        return status switch
+        {
+            1 => Result.Pass("close deferred reclamation until the last borrower returned both pages"),
+            143 => Result.Fail("borrower identity or early release"),
+            144 => Result.Fail("closed account accepted work or lost a borrowed page"),
+            145 => Result.Fail("first return or retained data"),
+            146 => Result.Fail("last return, double return or page clearing"),
+            _ => Result.Fail("page lease status " + status),
+        };
+    }
+
+    private static Result PagePressureTest()
+    {
+        uint status = MemoryDiagnostics.TestPagePressure(out ulong peak, out ulong denied);
+        WriteLine("[VMPRESSURE] workers " + SchedulerDiagnostics.CpuCount
+            + " contention peak " + peak + " refused " + denied + " status " + status);
+        return status switch
+        {
+            1 => Result.Pass("quota held under competition, independent allocation and recovery passed"),
+            90 => Result.Fail("pressure worker startup timeout"),
+            91 => Result.Fail("pressure worker completion timeout"),
+            148 => Result.Fail("physical allocation unavailable or worker exception"),
+            149 => Result.Fail("page budget, peak, denial count or pending reservation"),
+            150 => Result.Fail("zero fill or foreign release"),
+            151 => Result.Fail("page isolation or release"),
+            152 => Result.Fail("grant count, zero limit or resize"),
+            153 => Result.Fail("multi-page recovery or independent account changed"),
+            _ => Result.Fail("pressure status " + status),
+        };
+    }
+
+    private static Result PageAccountReport()
+    {
+        int capacity = MemoryDiagnostics.ProcessCapacity;
+        int samples = 0;
+        ulong total = 0;
+        for (int i = 0; i < capacity; i++)
+        {
+            if (!MemoryDiagnostics.ProcessSnapshot(i, out ulong pid, out _, out _, out _, out _) ||
+                !MemoryDiagnostics.TryReadPageAccount(pid, out ulong pages, out ulong peak,
+                    out ulong limit, out ulong pending, out ulong denied, out ulong unavailable, out int leases))
+            {
+                continue;
+            }
+
+            string cap = limit == ulong.MaxValue ? "unlimited" : limit.ToString();
+            WriteLine("[VMSTATS] PID " + pid + " pages " + pages + " peak " + peak + " limit " + cap
+                + " pending " + pending + " denied " + denied + " unavailable " + unavailable
+                + " leases " + leases);
+            if (peak < pages || pages > limit || pending > limit - pages || leases < 0)
+            {
+                return Result.Fail("inconsistent page accounting for PID " + pid);
+            }
+
+            total += pages;
+            samples++;
+        }
+
+        return Result.Pass("sampled " + samples + " live process accounts, " + total + " pages");
+    }
+
+
     private static Result FullMemoryTest()
     {
         string[] names =
         [
-            "ipiboot", "pageowner", "vmspace", "vmcr3", "vmsched", "vmpair", "vmmigrate",
+            "ipiboot", "pageowner", "vmleases", "vmpressure", "vmspace", "vmcr3", "vmsched", "vmpair", "vmmigrate",
             "ring3", "faultlife", "demandpage", "demandalloc", "vmpool", "vmregions", "vmcow",
-            "vmshared", "vmall", "vmsoak", "pageowner", "ipiboot"
+            "vmshared", "vmall", "vmsoak", "pageowner", "vmstats", "ipiboot"
         ];
         int completed = 0;
         foreach (string name in names)
@@ -1288,6 +1533,9 @@ internal static class TestCommands
                 Result.Pass(allocate
                     ? "two post-fault allocations, stores, unmaps and releases, PID retired"
                     : "first write retried, zero fill and guard verified, PID retired"),
+            140 => Result.Fail("process quota did not refuse or recover"),
+            141 => Result.Fail("live process page count or unsafe budget reduction"),
+            142 => Result.Fail("peak usage or release accounting"),
             73 => Result.Fail("invalid backing frame"),
             75 => Result.Fail("missing-page trap or baseline accounting"),
             76 => Result.Fail("physical page unavailable"),

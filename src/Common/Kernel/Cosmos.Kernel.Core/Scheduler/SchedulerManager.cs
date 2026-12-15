@@ -164,7 +164,8 @@ public static class SchedulerManager
 
             pid = process.Id;
             members = process.Members;
-            pages = process.Claimed ? 0 : process.PeakPages;
+            // Registration precedes demand allocations and later releases.
+            pages = process.Account.Pages;
             stopping = process.Stopping;
             runtime = process.ExitedNs;
             foreach (RootBinding item in s_roots)

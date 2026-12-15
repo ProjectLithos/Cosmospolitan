@@ -2050,7 +2050,8 @@ static int ring117_external(uint64_t workspace, uint64_t frame, uint64_t offset)
     return frame<workspace || frame-workspace>=13u*4096u;
 }
 
-static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint32_t mode, uint64_t frame)
+static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint32_t mode, uint64_t frame,
+                              unsigned filePage,unsigned fileBytes,uint64_t secondFrame)
 {
     uint64_t old, cr4;
     uint16_t cs,tr,ds,es;
@@ -2099,7 +2100,21 @@ static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint
     struct vm118 pager={.base=VM13_ADDR,.physical=phys+13*4096,.nx=nx,
                         .pt=root+1536,.capacity=3};
     struct vm125 cow={0};
-    if(mode>=7){
+    struct vm128 file={0};
+    if(mode>=11){
+        if(!nx) return 81;
+        if(frame && (!ring117_external(phys,frame,offset) || frame==old ||
+            !vm13_frame(frame,52,offset))) return 73;
+        if(mode==17){
+            if(!ring117_external(phys,secondFrame,offset) || secondFrame==old ||
+               !vm13_frame(secondFrame,52,offset) ||
+               !vm131_prepare(&file,pager.pt,(uint8_t *)(root+2048)+64,
+                              VM13_ADDR,frame,secondFrame)) return 160;
+        }else if(!vm128_prepare(&file,pager.pt,(uint8_t *)(root+2048)+64,
+            VM13_ADDR,frame,mode,filePage,fileBytes)) return 160;
+        pager.file=&file;
+        continuation[2]=(uintptr_t)&pager;
+    }else if(mode>=7){
         if(!nx) return 81;
         if(!ring117_external(phys,frame,offset) || frame==old ||
            (mode<=8 && frame==phys+13*4096) || !vm13_frame(frame,52,offset)) return 73;
@@ -2162,7 +2177,7 @@ static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint
         const struct cosmos_return_frame *f=&frames[i==1];
         /* The synchronous diagnostic holds IF clear across the transition. */
         uint32_t got=mode>=6?vm118_enter(top,f->cs,f->ss,f->rip,f->rsp):ring113_enter(top,f->cs,f->ss,f->rip,f->rsp);
-        if (got!=(mode>=9?0u:mode==4?3u:(i==1 && mode<3)?2u:1u)) { status=45+i; break; }
+        if (got!=((mode==12 || mode==13 || mode==15 || mode==16 || mode==17)?1u:mode>=9?0u:mode==4?3u:(i==1 && mode<3)?2u:1u)) { status=45+i; break; }
     }
     __asm__ volatile("mov %0,%%cr3; lidt %1; ltr %6; lgdt %2; mov %3,%%cr2; mov %4,%%ds; mov %5,%%es"
         ::"r"(old),"m"(id),"m"(gd),"r"(saved_cr2),"r"(ds),"r"(es),"r"(tr):"memory");
@@ -2185,6 +2200,8 @@ static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint
         return 48;
     }
     if (root[2048]%256!=0x6a || root[3071]!=(mode?0u:42u)) return 49;
+    if(mode==17) return vm131_finish(&file,pager.pt,status);
+    if(mode>=11) return vm128_finish(&file,pager.pt,status);
     if(mode>=7){
         unsigned checked=vm125_finish(&cow,pager.pt,mode);
         return status==1?checked:status;
@@ -2396,11 +2413,41 @@ uint32_t __cosmos_ring113(uint64_t phys, uint32_t cpu)
 #if defined(__x86_64__)
     uint64_t offset=__get_limine_hhdm_offset(), flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,0,0);
+    uint32_t result=ring113_local(phys,cpu,offset,0,0,0,0,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else
     (void)phys; (void)cpu; return 2;
+#endif
+}
+
+uint32_t __cosmos_file128(uint64_t phys,uint32_t cpu,uint32_t mode,uint64_t frame,
+                           uint32_t page,uint32_t bytes)
+{
+#if defined(__x86_64__)
+    if(mode<11 || mode>16) return 160;
+    uint64_t offset=__get_limine_hhdm_offset(),flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=ring113_local(phys,cpu,offset,mode,frame,page,bytes,0);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)cpu; (void)mode; (void)frame; (void)page; (void)bytes;
+    return 2;
+#endif
+}
+
+uint32_t __cosmos_pair131(uint64_t phys,uint32_t cpu,uint64_t left,uint64_t right)
+{
+#if defined(__x86_64__)
+    uint64_t offset=__get_limine_hhdm_offset(),flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=ring113_local(phys,cpu,offset,17,left,0,0,right);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)cpu; (void)left; (void)right;
+    return 2;
 #endif
 }
 
@@ -2410,7 +2457,7 @@ uint32_t __cosmos_cow125(uint64_t phys,uint32_t cpu,uint32_t mode,uint64_t sourc
     if(mode<7 || mode>10) return 62;
     uint64_t offset=__get_limine_hhdm_offset(),flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,mode,source);
+    uint32_t result=ring113_local(phys,cpu,offset,mode,source,0,0,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else
@@ -2424,7 +2471,7 @@ uint32_t __cosmos_fault115(uint64_t phys, uint32_t cpu, uint32_t mode)
     if (mode!=1 && mode!=2 && mode!=3 && mode!=6) return 62;
     uint64_t offset=__get_limine_hhdm_offset(),flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,mode,0);
+    uint32_t result=ring113_local(phys,cpu,offset,mode,0,0,0,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else
@@ -2439,7 +2486,7 @@ uint32_t __cosmos_demand117(uint64_t phys, uint32_t cpu, uint64_t frame)
 #if defined(__x86_64__)
     uint64_t offset=__get_limine_hhdm_offset(),flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,frame?5u:4u,frame);
+    uint32_t result=ring113_local(phys,cpu,offset,frame?5u:4u,frame,0,0,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else
