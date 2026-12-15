@@ -20,7 +20,7 @@ public readonly struct UserMapping
 }
 
 /// <summary>
-/// Fixed-capacity, per-address-space mapping manifest. Rejects overlaps,
+/// Growable per-address-space mapping manifest. Rejects overlaps,
 /// cross-process physical aliases within THIS manifest and partial unmaps.
 /// It does NOT allocate or install page tables, protect memory, own frames,
 /// synchronize concurrent writers, or detect aliases in other processes.
@@ -29,14 +29,14 @@ public readonly struct UserMapping
 /// </summary>
 public sealed class UserMappingTable
 {
-    private readonly UserMapping[] _mappings;
+    private UserMapping[] _mappings;
     private int _count;
     public int Count => _count;
     public int Capacity => _mappings.Length;
 
     public UserMappingTable(int capacity)
     {
-        if (capacity < 1 || capacity > 65536)
+        if (capacity < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(capacity));
         }
@@ -54,8 +54,7 @@ public sealed class UserMappingTable
     public bool TryAdd(ulong start, ulong length, ulong physicalStart,
         UserMappingPermissions permissions, byte physicalAddressBits, bool nxSupported)
     {
-        if (_count >= Capacity ||
-            !X64UserMemoryValidation.TryValidateMapping(start, length, permissions, out ulong end) ||
+        if (!X64UserMemoryValidation.TryValidateMapping(start, length, permissions, out ulong end) ||
             !X64PageTableEntry.TryUserLeaf(physicalStart, physicalAddressBits, permissions,
                 nxSupported, out _) || length - 1UL > ulong.MaxValue - physicalStart)
         {
@@ -77,6 +76,19 @@ public sealed class UserMappingTable
                 return false;
             }
         }
+        // Capacity is a starting allocation. Grow only for valid additions.
+        // Callers must serialize writers and allow allocation on this path.
+        if (_count == Capacity)
+        {
+            int next = (int)Math.Min((long)Array.MaxLength, Capacity + Math.Max(1L, Capacity / 2L));
+            if (next <= Capacity)
+            {
+                return false;
+            }
+
+            Array.Resize(ref _mappings, next);
+        }
+
         // Sorted for deterministic enumeration and contiguous buffer checks.
         int insert = _count;
         while (insert > 0 && _mappings[insert - 1].Start > start)

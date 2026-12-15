@@ -25,7 +25,7 @@ internal static class Program
             frameA[24] = 99;
             Check(queue.TryEnqueue(456, frameB) == IpcEnqueueStatus.Accepted, "enqueue B");
             Check(queue.Count == 2, "queue full");
-            Check(queue.TryEnqueue(789, frameB) == IpcEnqueueStatus.Full, "full rejects enqueue");
+            Check(queue.TryEnqueue(0, frameB) == IpcEnqueueStatus.InvalidFrame, "reject missing sender");
             Check(queue.TryEnqueue(789, new byte[] { 1, 2 }) == IpcEnqueueStatus.InvalidFrame, "invalid frame rejected even when full");
             byte[] tooSmall = new byte[31];
             Check(!queue.TryDequeue(tooSmall, out int shortCount, out ulong shortSender), "undersized destination");
@@ -42,6 +42,20 @@ internal static class Program
             Check(!queue.TryDequeue(output, out _, out _), "empty dequeue");
             Check(queue.TryEnqueue(99, frameB) == IpcEnqueueStatus.Accepted, "ring wrap A");
             Check(queue.TryEnqueue(100, frameB) == IpcEnqueueStatus.Accepted, "ring wrap B");
+            Check(queue.TryDequeue(output, out _, out sender) && sender == 99, "advance head");
+            for (ulong i = 1; i <= 257; i++)
+            {
+                Check(queue.TryEnqueue(i, frameB) == IpcEnqueueStatus.Accepted, "grow while wrapped");
+            }
+            Check(queue.Count == 258 && queue.PayloadBytes == 1290, "payload accounting");
+            Check(queue.TryDequeue(output, out _, out sender) && sender == 100, "old head survives");
+            for (ulong i = 1; i <= 257; i++)
+            {
+                Check(queue.TryPeek(out IpcFrameHeader h, out sender) && h.CorrelationId == 43 && sender == i, "peek");
+                Check(queue.TryDequeue(output, out _, out sender) && sender == i, "FIFO after growth");
+            }
+            Check(queue.PayloadBytes == 0, "byte count reset");
+            Check(queue.TryEnqueue(100, frameB) == IpcEnqueueStatus.Accepted, "pending before clear");
             queue.Clear();
             Check(queue.Count == 0, "clear");
             Check(queue.TryEnqueue(55, frameB) == IpcEnqueueStatus.Accepted, "reuse after clear");

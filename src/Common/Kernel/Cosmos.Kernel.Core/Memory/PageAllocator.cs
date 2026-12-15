@@ -564,6 +564,12 @@ internal static unsafe class PageAllocator
     /// <returns>A pointer to the first page on success, null on failure.</returns>
     public static void* AllocPages(PageType aType, ulong aPageCount = 1, bool zero = false)
     {
+        if (aPageCount == 0 || aPageCount > TotalPageCount ||
+            aType is PageType.Empty or PageType.Extension or PageType.Scrubbing or PageType.PageAllocator)
+        {
+            return null;
+        }
+
         byte* pageAddress;
 
         // The scan and the mark are one step under the lock: a preemption
@@ -571,6 +577,11 @@ internal static unsafe class PageAllocator
         // thread claim the same pages.
         using (s_ratLock.AcquireIrqSafe())
         {
+            if (aPageCount > FreePageCount)
+            {
+                return null;
+            }
+
             // Alloc single blocks at bottom, larger blocks at top to help reduce fragmentation.
             // Each search starts where the last one of its kind ended, and scans the whole
             // RAT before it fails: starting from the bottom (or the top) every time scanned
@@ -630,12 +641,7 @@ internal static unsafe class PageAllocator
         // off every IRQ for as long as the clear takes.
         if (zero)
         {
-            ulong* ptr = (ulong*)pageAddress;
-            ulong count = (PageSize * aPageCount) / sizeof(ulong);
-            for (ulong i = 0; i < count; i++)
-            {
-                ptr[i] = 0;
-            }
+            ClearRun(pageAddress, aPageCount);
         }
 
         return pageAddress;
@@ -779,22 +785,38 @@ internal static unsafe class PageAllocator
     /// <param name="aPageIdx">A index to the page to be freed.</param>
     public static void Free(uint aPageIdx)
     {
-        // Same lock as AllocPages: a concurrent scan must not see a run
-        // half-released, and FreePageCount is a read-modify-write.
+        ulong runEnd;
         using (s_ratLock.AcquireIrqSafe())
         {
-            byte* p = s_mRAT + aPageIdx;
-            byte* ratEnd = s_mRAT + TotalPageCount;
-            *p = (byte)PageType.Empty;
-            FreePageCount++;
-
-            // Bound checked before the read: a run that ends on the last page
-            // must not read the byte past the RAT to look for more Extension entries.
-            for (p++; p < ratEnd && *p == (byte)PageType.Extension; p++)
+            if (aPageIdx >= TotalPageCount ||
+                (PageType)s_mRAT[aPageIdx] is PageType.Empty or PageType.Extension or
+                    PageType.PageAllocator or PageType.Scrubbing)
             {
-                *p = (byte)PageType.Empty;
-                FreePageCount++;
+                RejectedFrees++;
+                return;
             }
+
+            runEnd = (ulong)aPageIdx + 1;
+            while (runEnd < TotalPageCount && s_mRAT[runEnd] == (byte)PageType.Extension)
+            {
+                runEnd++;
+            }
+
+            // Keep every extension occupied until clearing is complete.
+            s_mRAT[aPageIdx] = (byte)PageType.Scrubbing;
+        }
+
+        ulong count = runEnd - aPageIdx;
+        ClearRun(RamStart + aPageIdx * PageSize, count);
+        using (s_ratLock.AcquireIrqSafe())
+        {
+            for (ulong index = aPageIdx; index < runEnd; index++)
+            {
+                s_mRAT[index] = (byte)PageType.Empty;
+            }
+
+            FreePageCount += count;
+            ScrubbedPages += count;
 
             // The searches of AllocPages find the pages again
             if (aPageIdx < s_singlePageHint)
@@ -802,7 +824,6 @@ internal static unsafe class PageAllocator
                 s_singlePageHint = aPageIdx;
             }
 
-            ulong runEnd = (ulong)(p - s_mRAT);
             if (runEnd > s_runHint)
             {
                 s_runHint = runEnd;
@@ -819,7 +840,33 @@ internal static unsafe class PageAllocator
     /// caller's own run, which nothing else writes, and it can throw, which
     /// allocates and would re-enter <see cref="AllocPages"/> under the lock.
     /// </remarks>
-    public static void Free(void* aPtr) => Free(GetFirstPageAllocatorIndex(aPtr));
+    public static void Free(void* aPtr)
+    {
+        if ((ulong)aPtr < (ulong)RamStart || ((ulong)aPtr - (ulong)RamStart) / PageSize >= TotalPageCount)
+        {
+            using (s_ratLock.AcquireIrqSafe())
+            {
+                RejectedFrees++;
+            }
+            return;
+        }
+
+        Free(GetFirstPageAllocatorIndex(aPtr));
+    }
+
+    internal static ulong ScrubbedPages { get; private set; }
+
+    internal static ulong RejectedFrees { get; private set; }
+
+    private static void ClearRun(byte* address, ulong count)
+    {
+        ulong* words = (ulong*)address;
+        ulong length = count * (PageSize / sizeof(ulong));
+        for (ulong i = 0; i < length; i++)
+        {
+            words[i] = 0;
+        }
+    }
 
     /// <summary>
     /// Alloc a given number of pages, all of the same type, as a
@@ -884,6 +931,7 @@ internal static unsafe class PageAllocator
                 case PageType.HeapSmall: heapSmall++; break;
                 case PageType.HeapMedium: heapMedium++; break;
                 case PageType.HeapLarge: heapLarge++; break;
+                case PageType.Scrubbing:
                 case PageType.Unmanaged: unmanaged++; break;
                 case PageType.PageDirectory: pageDirectory++; break;
                 case PageType.PageAllocator: pageAllocator++; break;

@@ -53,9 +53,9 @@ internal enum PageType : byte
     /// </summary>
     SMT = 64,
 
-    // Extension of previous page.
-    /// <summary>
-    /// Extension of pre-existing page.
-    /// </summary>
+    /// <summary>Run being cleared before reuse.</summary>
+    Scrubbing = 127,
+
+    /// <summary>Continuation of a multi-page allocation.</summary>
     Extension = 128
 }

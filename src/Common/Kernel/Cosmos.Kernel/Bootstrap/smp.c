@@ -173,16 +173,15 @@ static uint64_t s_atomic_done[COSMOS_SMP_MAX_CPUS];
 static uint64_t s_atomic_epoch;
 /* Interrupt bring-up prerequisites, sampled independently on each CPU.
  * Do NOT assume a bootloader IDT is safe for AP-local interrupt delivery.
- * AP interrupts are enabled only after an explicit diagnostic request. */
+ * Managed APs use their scheduler IDT for normal interrupt delivery. */
 static uint32_t s_irq_snapshot[COSMOS_SMP_MAX_CPUS];
 static uint32_t s_irq_features[COSMOS_SMP_MAX_CPUS];
 static uint64_t s_irq_idtr_base[COSMOS_SMP_MAX_CPUS];
 static uint32_t s_irq_idtr_limit[COSMOS_SMP_MAX_CPUS];
 static uint32_t s_irq_if_enabled[COSMOS_SMP_MAX_CPUS];
 
-/* Experimental x2APIC interrupt delivery. This is explicitly armed from
- * a kernel shell command; no AP enables IF during ordinary boot. The APs
- * remain native workers. It does not enable managed SMP or AP preemption. */
+/* Scheduler-owned interprocessor interrupt delivery. Native-only
+ * fallback diagnostics have a separate opt-in request flag. */
 #define COSMOS_SMP_TEST_VECTOR 0xF1u
 static uint32_t s_ipi_enable_requested;
 static uint32_t s_ipi_ready[COSMOS_SMP_MAX_CPUS];
@@ -359,6 +358,37 @@ __asm__(
     "popq %rax\n"
     "iretq\n"    ".global cosmos_smp_ipi_handler\n"
     ".type cosmos_smp_ipi_handler,@function\n"
+    /* Only the armed receiver may touch the temporary shared root.
+     * EAX contains its hardware APIC ID. Preserve the interrupted context
+     * without calling C or using the interrupted thread's SIMD state. */
+    "vm122_dispatch:\n"
+    "cmp $255,%eax; ja 39f; mov %eax,%edx; shl $6,%rdx\n"
+    "push %rcx; leaq vm122_slots(%rip),%rcx; cmpl $1,(%rcx,%rdx); pop %rcx; jne 39f\n"
+    "cld; push %rbx; push %rcx; push %rdi; push %rsi; push %r8; push %r9; push %r10; push %r11\n"
+    "mov %rsp,%rbx; and $-16,%rsp; mov %eax,%edi; call vm122_receive; mov %rbx,%rsp\n"
+    "pop %r11; pop %r10; pop %r9; pop %r8; pop %rsi; pop %rdi; pop %rcx; pop %rbx\n"
+    "39: ret\n"
+    "vm121_receive:\n"
+    "cmpl $1, vm121_phase(%rip); jne 29f\n"
+    "push %rax; push %rcx; push %rdx; push %r8\n"
+    "mov %eax,%r8d; mov $1,%eax; mov $2,%edx\n"
+    "lock cmpxchgl %edx,vm121_phase(%rip); jne 28f\n"
+    "cmp vm121_dest(%rip),%r8d; jne 27f\n"
+    "mov %cr4,%rax; test $0x21000,%eax; jnz 27f\n"
+    "mov %cr3,%r8; cmp vm121_old(%rip),%r8; jne 27f\n"
+    "mov vm121_root(%rip),%rax; mov %rax,%cr3\n"
+    "movabs $0x400000000000,%rdx; cmpq $0x1211,(%rdx); jne 26f\n"
+    "movl $3,vm121_phase(%rip); mov $2000000,%ecx\n"
+    "21: cmpl $4,vm121_phase(%rip); je 22f; pause; dec %ecx; jnz 21b; jmp 26f\n"
+    "22: invlpg (%rdx); cmpq $0x1212,(%rdx); jne 26f\n"
+    "mov $5,%ecx; jmp 25f\n"
+    "26: mov $6,%ecx\n"
+    "25: mov %r8,%cr3; mov %cr3,%rax; cmp %r8,%rax; jne 24f\n"
+    "mov %ecx,vm121_phase(%rip); jmp 28f\n"
+    "27: movl $6,vm121_phase(%rip)\n"
+    "28: pop %r8; pop %rdx; pop %rcx; pop %rax\n"
+    "29: ret\n"
+    "24: cli; hlt; jmp 24b\n"
     "cosmos_smp_ipi_handler:\n"
     "pushq %rax\n"
     "pushq %rcx\n"
@@ -369,6 +399,7 @@ __asm__(
     /* x2APIC: ID and EOI are model-specific registers. */
     "movl $0x802, %ecx\n"
     "rdmsr\n"
+    "call vm121_receive\n"
     "movl %eax, s_ipi_last_apic_id(%rip)\n"
     "cmpl $255, %eax\n"
     "ja 4f\n"
@@ -376,6 +407,7 @@ __asm__(
     "lock incq (%rdx,%rax,8)\n"
     "4:\n"
     "lock incq s_ipi_received(%rip)\n"
+    "call vm122_dispatch\n"
     "movl $0x80b, %ecx\n"
     "xorl %eax, %eax\n"
     "xorl %edx, %edx\n"
@@ -386,6 +418,7 @@ __asm__(
     "movq s_xapic_mmio_base(%rip), %rcx\n"
     "movl 0x20(%rcx), %eax\n"
     "shrl $24, %eax\n"
+    "call vm121_receive\n"
     "movl %eax, s_ipi_last_apic_id(%rip)\n"
     "cmpl $255, %eax\n"
     "ja 4f\n"
@@ -393,6 +426,7 @@ __asm__(
     "lock incq (%rdx,%rax,8)\n"
     "4:\n"
     "lock incq s_ipi_received(%rip)\n"
+    "call vm122_dispatch\n"
     "movl $0, 0xb0(%rcx)\n"
     "3:\n"
     "popq %rdx\n"
@@ -793,6 +827,67 @@ static void cosmos_enter_managed_ap(void (*entry)(uint32_t, uintptr_t, uintptr_t
         "ud2");
 }
 
+/* BSP selects the existing hardware mode before publishing the managed entry.
+ * Never activate the early native-only IDT as part of scheduler startup. */
+static unsigned s_kernel_ipi_owner;
+static unsigned s_kernel_ipi_tick[COSMOS_SMP_MAX_CPUS];
+static unsigned s_kernel_ipi_report[COSMOS_SMP_MAX_CPUS];
+static uint64_t cosmos_send_targeted(uint32_t index,int bounded);
+static void cosmos_kernel_ipi_local(unsigned index);
+
+static void cosmos_kernel_ipi_begin(unsigned count)
+{
+    unsigned backend=cosmos_ipi_choose_backend();
+    for(unsigned i=0;i<count;i++){
+        __atomic_store_n(&s_ipi_ready[i],0,__ATOMIC_RELEASE);
+        __atomic_store_n(&s_kernel_ipi_tick[i],0,__ATOMIC_RELEASE);
+        __atomic_store_n(&s_kernel_ipi_report[i],backend?2u:3u,__ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&s_ipi_backend,backend,__ATOMIC_RELEASE);
+    __atomic_store_n(&s_kernel_ipi_owner,1,__ATOMIC_RELEASE);
+}
+
+/* Delivery checks use one shared wait budget. Never prevent scheduler
+ * startup if local timer service starts later or a destination fails. */
+#define IPI124_LIMIT 2000000u
+static void cosmos_kernel_ipi_verify(unsigned count)
+{
+    if(!__atomic_load_n(&s_ipi_backend,__ATOMIC_ACQUIRE)) return;
+    unsigned budget=IPI124_LIMIT;
+    for(unsigned i=0;i<count;i++){
+        if(i==s_bsp_index) continue;
+        unsigned id=s_cpus[i].lapic_id;
+        if(id>=COSMOS_SMP_TRACKED_APIC_IDS){
+            __atomic_store_n(&s_kernel_ipi_report[i],4,__ATOMIC_RELEASE);
+            continue;
+        }
+        while(budget && !__atomic_load_n(&s_kernel_ipi_tick[i],__ATOMIC_ACQUIRE)){
+            --budget;
+            cosmos_pause();
+        }
+        if(!budget) break;
+        if(!__atomic_load_n(&s_ipi_ready[i],__ATOMIC_ACQUIRE)){
+            __atomic_store_n(&s_kernel_ipi_report[i],5,__ATOMIC_RELEASE);
+            continue;
+        }
+        uint64_t before=__atomic_load_n(&s_ipi_received_by_apic[id],__ATOMIC_ACQUIRE);
+        uint64_t expected=cosmos_send_targeted(i,1);
+        if(!expected){
+            __atomic_store_n(&s_kernel_ipi_report[i],6,__ATOMIC_RELEASE);
+            break;
+        }
+        while(budget && __atomic_load_n(&s_ipi_received,__ATOMIC_ACQUIRE)<expected){
+            --budget;
+            cosmos_pause();
+        }
+        unsigned passed=__atomic_load_n(&s_ipi_received,__ATOMIC_ACQUIRE)==expected &&
+            __atomic_load_n(&s_ipi_received_by_apic[id],__ATOMIC_ACQUIRE)==before+1 &&
+            __atomic_load_n(&s_ipi_last_apic_id,__ATOMIC_ACQUIRE)==id;
+        __atomic_store_n(&s_kernel_ipi_report[i],passed?1u:7u,__ATOMIC_RELEASE);
+        if(!passed) break;
+    }
+}
+
 void __cosmos_smp_ap_scheduler_ready(uint32_t logical)
 {
     /* A rejected or duplicate registration must never satisfy the BSP's
@@ -812,6 +907,8 @@ void __cosmos_smp_ap_scheduler_ready(uint32_t logical)
     {
         for (;;) cosmos_pause();
     }
+    unsigned index=logical<=s_bsp_index?logical-1:logical;
+    cosmos_kernel_ipi_local(index);
     __atomic_add_fetch(&s_managed_arrived, 1u, __ATOMIC_ACQ_REL);
     while (!__atomic_load_n(&s_managed_release, __ATOMIC_ACQUIRE))
         cosmos_pause();
@@ -831,6 +928,7 @@ uint32_t __cosmos_smp_start_managed(void (*entry)(uint32_t, uintptr_t, uintptr_t
     __asm__ volatile("sidt %0" : "=m"(s_managed_idtr));
     if (!s_managed_idtr.address || s_managed_idtr.limit != 256u * sizeof(struct cosmos_idt_gate) - 1u)
         return 0u;
+    cosmos_kernel_ipi_begin(count);
     __atomic_store_n(&s_managed_entry, entry, __ATOMIC_RELEASE);
     const uint32_t expected = count - 1u;
     for (uint32_t attempt = 0; attempt < 100000000u; ++attempt)
@@ -838,6 +936,7 @@ uint32_t __cosmos_smp_start_managed(void (*entry)(uint32_t, uintptr_t, uintptr_t
         if (__atomic_load_n(&s_managed_arrived, __ATOMIC_ACQUIRE) == expected)
         {
             __atomic_store_n(&s_managed_release, 1u, __ATOMIC_RELEASE);
+            cosmos_kernel_ipi_verify(count);
             return 1u;
         }
         cosmos_pause();
@@ -846,6 +945,9 @@ uint32_t __cosmos_smp_start_managed(void (*entry)(uint32_t, uintptr_t, uintptr_t
      * already entered cannot safely be recalled; the managed entry remains
      * experimental and should not be invoked by the recovery boot path. */
     __atomic_store_n(&s_managed_entry, 0, __ATOMIC_RELEASE);
+    /* Permit the native-only fallback only if no AP crossed the barrier. */
+    if(!__atomic_load_n(&s_managed_arrived,__ATOMIC_ACQUIRE))
+        __atomic_store_n(&s_kernel_ipi_owner,0,__ATOMIC_RELEASE);
     return 0u;
 }
 #endif
@@ -906,6 +1008,34 @@ static void cosmos_service_mailbox(uint32_t index)
  * or load the native-only fatal-handler table on a running scheduler. */
 static struct cosmos_idt_gate s_scheduler_idt[COSMOS_SMP_MAX_CPUS][256]
     __attribute__((aligned(16)));
+
+/* Called on the destination itself with its scheduler IDT installed.
+ * Check the actual gate and ID, including sparse firmware APIC IDs. */
+static void cosmos_kernel_ipi_local(unsigned index)
+{
+    unsigned backend=__atomic_load_n(&s_ipi_backend,__ATOMIC_ACQUIRE);
+    struct cosmos_ipi_idtr live;
+    __asm__ volatile("sidt %0":"=m"(live)::"memory");
+    if(index>=COSMOS_SMP_MAX_CPUS || index==s_bsp_index ||
+       live.address!=(uintptr_t)s_scheduler_idt[index] ||
+       live.limit!=sizeof(s_scheduler_idt[index])-1 ||
+       cosmos_current_apic_id()!=s_cpus[index].lapic_id) return;
+    const struct cosmos_idt_gate *gate=&s_scheduler_idt[index][COSMOS_SMP_TEST_VECTOR];
+    uintptr_t handler=gate->offset_low | ((uintptr_t)gate->offset_middle<<16) |
+                      ((uintptr_t)gate->offset_high<<32);
+    for(unsigned other=0;other<__cosmos_smp_discovered_count();other++){
+        if(other!=index && s_cpus[other].lapic_id==s_cpus[index].lapic_id) return;
+    }
+    if(handler!=(uintptr_t)cosmos_smp_ipi_handler || gate->type_attributes!=0x8e ||
+       !gate->selector || (gate->selector&7) || gate->ist || gate->zero) return;
+    if(backend==1){
+        if(!cosmos_x2apic_active()) return;
+    }else if(backend==2){
+        uintptr_t mapped=0;
+        if(!cosmos_xapic_resolve_mmio(&mapped) || mapped!=s_xapic_mmio_base) return;
+    }else return;
+    __atomic_store_n(&s_ipi_ready[index],1,__ATOMIC_RELEASE);
+}
 
 static void cosmos_prepare_scheduler_idt(uint32_t index, uint16_t selector)
 {
@@ -973,14 +1103,12 @@ void __cosmos_smp_service_managed(uint32_t logical)
     /* Invert the logical numbering that puts the BSP first. */
     uint32_t index = logical <= s_bsp_index ? logical - 1u : logical;
     if (index >= __cosmos_smp_discovered_count()) return;
-    if (__atomic_load_n(&s_ipi_enable_requested, __ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&s_ipi_ready[index], __ATOMIC_RELAXED))
-    {
-        uint32_t backend = __atomic_load_n(&s_ipi_backend, __ATOMIC_ACQUIRE);
-        if (((backend == 1u && cosmos_x2apic_active()) ||
-             (backend == 2u && cosmos_xapic_active())) &&
-            cosmos_current_apic_id() == s_cpus[index].lapic_id)
-            __atomic_store_n(&s_ipi_ready[index], 1u, __ATOMIC_RELEASE);
+    if(!__atomic_load_n(&s_kernel_ipi_tick[index],__ATOMIC_RELAXED)){
+        /* Recheck after the local timer starts. Late arrivals remain usable
+         * without rewriting the recorded boot delivery result. */
+        __atomic_store_n(&s_ipi_ready[index],0,__ATOMIC_RELEASE);
+        cosmos_kernel_ipi_local(index);
+        __atomic_store_n(&s_kernel_ipi_tick[index],1,__ATOMIC_RELEASE);
     }
     if (cosmos_mailbox_free(index) ||
         cosmos_current_apic_id() != s_cpus[index].lapic_id) return;
@@ -1059,7 +1187,8 @@ static void cosmos_smp_ap_entry(struct limine_smp_cpu *cpu)
         (void)__cosmos_runtime_ap_prepare_thread_context109(index);
 #if defined(__x86_64__)
         /* Only an explicit in-kernel test requests AP interrupt activation. */
-        if (__atomic_load_n(&s_ipi_enable_requested, __ATOMIC_ACQUIRE) != 0u
+        if (!__atomic_load_n(&s_kernel_ipi_owner,__ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&s_ipi_enable_requested, __ATOMIC_ACQUIRE) != 0u
             && __atomic_load_n(&s_ipi_ready[index], __ATOMIC_RELAXED) == 0u)
             cosmos_arm_ap_ipi(index);
         if (__atomic_load_n(&s_softirq_enable_requested, __ATOMIC_ACQUIRE) != 0u
@@ -1415,13 +1544,30 @@ uint64_t __cosmos_smp_softirq_send(uint32_t index)
     return epoch;
 }
 
-/* Experimental x2APIC IPI test interface. No startup-time activation.
- * The shell must request it explicitly and verify AP readiness first.
- * A permanently outstanding IPI prevents the next send: no implicit reset
- * may hide a missing interrupt. These calls execute on the BSP only. */
+/* Logical AP snapshot. Low byte is immutable boot result, next byte is
+ * backend, bit 16 is live timer-confirmed readiness. No enabling side effects. */
+uint32_t __cosmos_ipi_boot124(uint32_t logical)
+{
+#if defined(__x86_64__)
+    if(!logical || logical>=__cosmos_smp_discovered_count() ||
+       logical>=COSMOS_SMP_MAX_CPUS || !__atomic_load_n(&s_kernel_ipi_owner,__ATOMIC_ACQUIRE)) return 0;
+    unsigned i=logical<=s_bsp_index?logical-1:logical;
+    unsigned ready=__atomic_load_n(&s_kernel_ipi_tick[i],__ATOMIC_ACQUIRE) &&
+                   __atomic_load_n(&s_ipi_ready[i],__ATOMIC_ACQUIRE);
+    return __atomic_load_n(&s_kernel_ipi_report[i],__ATOMIC_ACQUIRE) |
+           (__atomic_load_n(&s_ipi_backend,__ATOMIC_ACQUIRE)<<8) | (ready<<16);
+#else
+    (void)logical;
+    return 0;
+#endif
+}
+
+/* Compatibility for legacy native-only boots. Managed readiness belongs
+ * to the kernel and diagnostic calls cannot overwrite its backend. */
 void __cosmos_smp_ipi_request_enable(void)
 {
 #if defined(__x86_64__)
+    if(__atomic_load_n(&s_kernel_ipi_owner,__ATOMIC_ACQUIRE)) return;
     uint32_t backend = cosmos_ipi_choose_backend();
     if (backend == 0u) return;
     __atomic_store_n(&s_ipi_backend, backend, __ATOMIC_RELEASE);
@@ -1431,6 +1577,8 @@ void __cosmos_smp_ipi_request_enable(void)
 uint32_t __cosmos_smp_ipi_supported(void)
 {
 #if defined(__x86_64__)
+    if(__atomic_load_n(&s_kernel_ipi_owner,__ATOMIC_ACQUIRE))
+        return __atomic_load_n(&s_ipi_backend,__ATOMIC_ACQUIRE);
     return cosmos_ipi_choose_backend();
 #else
     return 0u;
@@ -1449,14 +1597,28 @@ uint32_t __cosmos_smp_ipi_last_apic_id(void)
 {
     return __atomic_load_n(&s_ipi_last_apic_id, __ATOMIC_ACQUIRE);
 }
-uint64_t __cosmos_smp_ipi_send(uint32_t index)
+static uint64_t cosmos_send_targeted(uint32_t index, int bounded)
 {
 #if defined(__x86_64__)
     if (index >= __cosmos_smp_discovered_count() || index == s_bsp_index
         || __cosmos_smp_ipi_cpu_ready(index) == 0u
         || __atomic_load_n(&s_ipi_backend, __ATOMIC_ACQUIRE) == 0u)
         return 0;
-    cosmos_lock_issue();
+    if (bounded)
+    {
+        /* Another participant could hold the issue gate when interrupted.
+         * Never wait indefinitely while the other receivers are parked. */
+        unsigned tries = 4096;
+        while (__atomic_exchange_n(&s_issue_gate, 1u, __ATOMIC_ACQUIRE))
+        {
+            if (--tries == 0) return 0;
+            cosmos_pause();
+        }
+    }
+    else
+    {
+        cosmos_lock_issue();
+    }
     uint64_t received = __atomic_load_n(&s_ipi_received, __ATOMIC_ACQUIRE);
     if (__atomic_load_n(&s_ipi_pending_expected, __ATOMIC_ACQUIRE) > received)
     {
@@ -1505,8 +1667,14 @@ uint64_t __cosmos_smp_ipi_send(uint32_t index)
     return expected;
 #else
     (void)index;
+    (void)bounded;
     return 0;
 #endif
+}
+
+uint64_t __cosmos_smp_ipi_send(uint32_t index)
+{
+    return cosmos_send_targeted(index,0);
 }
 
 /* Read-only counters: no APIC register writes, memory allocations or interrupts.
@@ -1646,4 +1814,836 @@ uint32_t __cosmos_smp_heap_live(uint32_t index)
 {
     if (index >= __cosmos_smp_discovered_count()) return 0u;
     return __atomic_load_n(&s_ap_heap_live[index], __ATOMIC_ACQUIRE);
+}
+
+/* 0.1.3: local, synchronous CR3 round trip. Only fresh, unpublished roots
+ * supplied by OfflineAddressSpace may enter here. Never schedule on them. */
+#if defined(__x86_64__)
+#define VM13_SLOT 128u
+#define VM13_ADDR (128ULL << 39)
+#define VM13_MASK 0x000ffffffffff000ULL
+
+static int vm13_frame(uint64_t p, unsigned bits, uint64_t offset)
+{
+    return p && !(p & 4095u) && !(p >> bits) && p + offset >= offset;
+}
+
+/* Accept only the single freshly encoded read-only leaf at [128,0,0,0].
+ * Reject aliases across the ten private frames before writing either root. */
+static int vm17_walk(int shared, uint64_t root, uint64_t leaf, uint64_t offset, unsigned bits,
+                     uint64_t *seen, unsigned *used)
+{
+    uint64_t current = root;
+    for (unsigned level = 0; level < 5; ++level) {
+        if (!vm13_frame(current, bits, offset)) return 0;
+        for (unsigned j = 0; j < *used; ++j)
+            if (seen[j] == current) return 0;
+        seen[(*used)++] = current;
+        if (level == 4) return current == leaf;
+        const volatile uint64_t *page = (const volatile uint64_t *)(uintptr_t)(offset + current);
+        uint64_t entry = page[level ? 0u : VM13_SLOT];
+        /* An already running peer can set Accessed on the shared lower levels. */
+        if (shared && level != 0) entry &= ~(1ULL << 5);
+        if ((entry & ~VM13_MASK) != (level == 3 ? 5ULL : 7ULL)) return 0;
+        current = entry & VM13_MASK;
+    }
+    return 0;
+}
+
+static int vm13_path(uint64_t root, uint64_t leaf, uint64_t offset, unsigned bits,
+                     uint64_t *seen, unsigned *used)
+{
+    return vm17_walk(0,root,leaf,offset,bits,seen,used);
+}
+
+static int vm13_prepare(uint64_t first, uint64_t second, uint64_t a, uint64_t b,
+                        uint64_t original, uint64_t offset, unsigned bits, int nx)
+{
+    uint64_t seen[10];
+    unsigned used = 0;
+    if (bits < 36 || bits > 52 || offset < 0xffff800000000000ULL || (offset & 4095u) ||
+        !vm13_frame(original, bits, offset)) return 2;
+    if (!vm13_path(first, a, offset, bits, seen, &used) ||
+        !vm13_path(second, b, offset, bits, seen, &used)) return 3;
+    for (unsigned i = 0; i < used; ++i)
+        if (seen[i] == original) return 3;
+
+    const volatile uint64_t *live = (const volatile uint64_t *)(uintptr_t)(offset + original);
+    volatile uint64_t *left = (volatile uint64_t *)(uintptr_t)(offset + first);
+    volatile uint64_t *right = (volatile uint64_t *)(uintptr_t)(offset + second);
+    if (live[VM13_SLOT] != 0) return 4;
+    for (unsigned i = 0; i < 512; ++i) {
+        if (i == VM13_SLOT) continue;
+        uint64_t entry = live[i];
+        left[i] = entry;
+        right[i] = entry;
+    }
+    /* Supervisor-only and read-only at the root, including on SMAP machines. */
+    uint64_t flags = 1ULL | (nx ? (1ULL << 63) : 0ULL);
+    left[VM13_SLOT] = (left[VM13_SLOT] & VM13_MASK) | flags;
+    right[VM13_SLOT] = (right[VM13_SLOT] & VM13_MASK) | flags;
+    return 1;
+}
+
+static int vm13_local(uint64_t first, uint64_t second, uint64_t a, uint64_t b,
+                      uint64_t offset, unsigned bits)
+{
+    uint64_t cr4, old, check, x, y, z;
+    uint32_t lo, hi;
+    __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
+    /* Four-level only. No PCID lifetime or deferred invalidations here. */
+    if (cr4 & ((1ULL << 12) | (1ULL << 17))) return 2;
+    __asm__ volatile("mov %%cr3,%0" : "=r"(old));
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xc0000080u));
+    int status = vm13_prepare(first, second, a, b, old & VM13_MASK, offset, bits,
+                              (lo & (1u << 11)) != 0);
+    if (status != 1) return status;
+
+    /* No calls, stack references, branches or managed execution in this window.
+     * Restore the full original value before evaluating either marker. */
+    __asm__ volatile(
+        "mov %[one],%%cr3\n\t"
+        "mov (%[va]),%[x]\n\t"
+        "mov %[two],%%cr3\n\t"
+        "mov (%[va]),%[y]\n\t"
+        "mov %[one],%%cr3\n\t"
+        "mov (%[va]),%[z]\n\t"
+        "mov %[old],%%cr3\n\t"
+        "mov %%cr3,%[check]"
+        : [x] "=&r"(x), [y] "=&r"(y), [z] "=&r"(z), [check] "=r"(check)
+        : [one] "r"(first), [two] "r"(second), [old] "r"(old), [va] "r"(VM13_ADDR)
+        : "memory");
+    if (check != old) {
+        /* Returning to managed cleanup on an unknown root is unsafe. */
+        for (;;) __asm__ volatile("cli; hlt" ::: "memory");
+    }
+    return x == 0x13579bdfULL && y == 0x2468ace0ULL && z == x ? 1 : 5;
+}
+#endif
+
+uint32_t __cosmos_vm_roundtrip013(uint64_t first, uint64_t second, uint64_t a, uint64_t b)
+{
+#if defined(__x86_64__)
+    uint32_t eax, ebx, ecx, edx;
+    uint64_t flags;
+    uint64_t offset = __get_limine_hhdm_offset();
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(0x80000000u), "c"(0u));
+    if (eax < 0x80000008u) return 2;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(0x80000008u), "c"(0u));
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    uint32_t result = (uint32_t)vm13_local(first, second, a, b, offset, eax & 255u);
+    if (flags & 512u) __asm__ volatile("sti" ::: "memory");
+    return result;
+#else
+    (void)first; (void)second; (void)a; (void)b;
+    return 2;
+#endif
+}
+
+/* Private, synchronous x64 privilege test. Only the two built-in instruction
+ * sequences below may run here. No extension point for untrusted programs.
+ * Kernel GS remains active. No managed callbacks or scheduling in this window. */
+#if defined(__x86_64__)
+#include "x64_user_entry.h"
+#include "vm118.h"
+extern void vm118_gate(void),vm118_trap(void);
+extern uint32_t __attribute__((sysv_abi)) vm118_enter(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+/* Trusted continuation at aligned RSP0: SS, kernel RSP, pager.
+ * Preserve kernel nonvolatiles separately from the full user GPR image. */
+__asm__(
+".text\n.global vm118_enter\nvm118_enter:\n"
+"push %rbp; push %rbx; push %r12; push %r13; push %r14; push %r15\n"
+"mov %rsp,8(%rdi); xor %eax,%eax; mov %ss,%ax; mov %rax,(%rdi); mov %rdi,%rsp\n"
+"push %rdx; push %r8; pushq $2; push %rsi; push %rcx; iretq\n"
+".global vm118_trap\nvm118_trap:\n"
+"cld; testb $3,16(%rsp); jz 9f\n"
+"push %rax; push %rbx; push %rcx; push %rdx; push %rsi; push %rdi; push %rbp; push %r8; push %r9\n"
+"push %r10; push %r11; push %r12; push %r13; push %r14; push %r15\n"
+"mov %cr2,%rsi; mov 184(%rsp),%rdi; mov 120(%rsp),%rdx; sub $8,%rsp; call vm118_fault; add $8,%rsp\n"
+"test %eax,%eax; jz 8f; mov %cr2,%rax; invlpg (%rax)\n"
+"pop %r15; pop %r14; pop %r13; pop %r12; pop %r11; pop %r10; pop %r9; pop %r8; pop %rbp\n"
+"pop %rdi; pop %rsi; pop %rdx; pop %rcx; pop %rbx; pop %rax; add $8,%rsp; iretq\n"
+"8: add $168,%rsp; xor %edx,%edx; jmp 7f\n"
+".global vm118_gate\nvm118_gate:\n"
+"cld; testb $3,8(%rsp); jz 9f; add $40,%rsp; mov $1,%edx\n"
+"7: pop %rax; mov %ax,%ss; pop %rsp; pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx; pop %rbp; mov %edx,%eax; ret\n"
+"9: cli; hlt; jmp 9b\n");
+extern void ring113_gate(void), ring113_fault(void);
+extern uint32_t __attribute__((sysv_abi)) ring113_enter(uint64_t rsp0, uint64_t user_cs,
+                                                      uint64_t user_ss, uint64_t ip, uint64_t sp);
+/* RSP0 points at a 16-byte aligned continuation on a dedicated supervisor
+ * stack. User code cannot address that stack. Only the validated demand fault retries.
+ * All terminal paths discard the user frame and return to the worker. */
+__asm__(
+".text\n"
+".global ring113_enter\n"
+"ring113_enter:\n"
+"mov %rsp,8(%rdi); xor %eax,%eax; mov %ss,%ax; mov %rax,(%rdi); mov %rdi,%rsp\n"
+"push %rdx; push %r8; pushq $2; push %rsi; push %rcx; iretq\n"
+".global ring113_gate\n"
+"ring113_gate:\n"
+"pushq $0; mov $1,%r9d; jmp 1f\n"
+".global ring113_fault\n"
+"ring113_fault:\n"
+"mov $2,%r9d\n"
+"1: cld; testb $3,16(%rsp); jz 9f\n"
+"xor %r10d,%r10d; cmp %rsi,16(%rsp); jne 2f; cmp %rdx,40(%rsp); jne 2f\n"
+"cmp %r8,32(%rsp); jne 2f; cmp $2,%r9d; je 3f\n"
+"cmp $48,%cx; jne 7f; add $9,%rcx; jmp 4f\n"
+"7: cmp $42,%rax; jne 2f; add $5,%rcx; jmp 4f\n"
+"3: mov %cr2,%r11; cmp $48,%cx; je 10f; cmp $32,%cx; je 5f; cmpq $7,(%rsp); jne 2f; add $16,%r11; jmp 6f\n"
+"5: cmpq $6,(%rsp); jne 2f; sub $4064,%r11\n"
+"6: cmp %rcx,%r11; jne 2f\n"
+"4: cmp %rcx,8(%rsp); jne 2f; mov %r9d,%r10d; jmp 2f\n"
+/* Retry only the fixed byte store at +48, to the missing fourth page.
+ * Trusted continuation words at RSP0+16 and +24 supply PTE address/value. */
+"10: movabs $0x400000000030,%rax; cmp %rax,%rcx; jne 2f; cmpq $6,(%rsp); jne 2f; cmp %rcx,8(%rsp); jne 2f\n"
+"movabs $0x400000003000,%rax; cmp %rax,%r11; jne 2f\n"
+/* With no backing frame yet, leave the interrupt-disabled window.
+ * Only the trusted request marker can select this path. */
+"cmpq $1,72(%rsp); jne 11f; cmpq $0,64(%rsp); jne 2f; mov $3,%r10d; jmp 2f\n"
+"11: mov 64(%rsp),%rax; test %rax,%rax; jz 2f; cmpq $0,(%rax); jne 2f\n"
+"mov 72(%rsp),%r10; mov %r10,(%rax); invlpg (%r11); movq $0,64(%rsp)\n"
+"add $8,%rsp; iretq\n"
+"2: add $48,%rsp; pop %rax; mov %ax,%ss\n"
+"pop %rsp; mov %r10d,%eax; ret\n"
+/* A supervisor fault is never a successful test or a recoverable user error. */
+"9: cli; hlt; jmp 9b\n");
+
+static void ring113_pages(uint64_t *root, const uint64_t *live, uint64_t phys, uint64_t nx)
+{
+    /* 4 tables, RX code, writable stack, private GDT and IDT. */
+    for (unsigned i=0; i<6u*512u; ++i) root[i]=0;
+    for (unsigned i=0; i<512u; ++i) root[i]=live[i] & ~4ULL;
+    root[VM13_SLOT]=(phys+4096)|7;
+    root[512]=(phys+8192)|7;
+    root[1024]=(phys+12288)|7;
+    root[1536]=(phys+16384)|5;
+    root[1538]=(phys+20480)|7|nx; /* unmapped stack guard at index 1 */
+    static const uint8_t code[]={
+        0x6a,42,0x58,0xcd,0x81,0x0f,0x0b,0,0,0,0,0,0,0,0,0,
+        0xc6,0x05,0xe9,0xff,0xff,0xff,0,0xcd,0x81,0x0f,0x0b,
+        0,0,0,0,0,
+        /* Offset 32, RIP after store is 39. 39 + 4057 = guard at 4096. */
+        0xc6,0x05,0xd9,0x0f,0,0,0,0xcd,0x81,0x0f,0x0b,
+        0,0,0,0,0,
+        /* RIP 55 + 0x2fc9 = 12288, the demand page above the stack. */
+        0xc6,0x05,0xc9,0x2f,0,0,0x5a,0xcd,0x81,0x0f,0x0b
+    };
+    uint8_t *dst=(uint8_t *)(root+2048);
+    for(unsigned i=0;i<sizeof(code);i++) dst[i]=code[i];
+}
+
+static int ring114_has_task(const uint8_t *g, uint16_t limit, uint16_t tr)
+{
+    if (!g || !tr || (tr&7) || tr+15u>limit) return 0;
+    const uint8_t *d=g+tr;
+    return (d[5]&0x9f)==0x8b && (unsigned)(d[0]+256u*d[1])>=103u;
+}
+
+static int ring117_external(uint64_t workspace, uint64_t frame, uint64_t offset)
+{
+    if (!frame || (frame & ~VM13_MASK) || offset+frame<offset ||
+        offset+frame+4095<offset+frame) return 0;
+    return frame<workspace || frame-workspace>=13u*4096u;
+}
+
+static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint32_t mode, uint64_t frame)
+{
+    uint64_t old, cr4;
+    uint16_t cs,tr,ds,es;
+    uint32_t lo,hi;
+    __asm__ volatile("mov %%cr3,%0; mov %%cr4,%1":"=r"(old),"=r"(cr4));
+    if ((cr4 & ((1ULL<<12)|(1ULL<<17)|(1ULL<<23))) || (old & 4095) ||
+        offset<0xffff800000000000ULL || !vm13_frame(phys,52,offset) ||
+        phys+offset+(mode==6?16u:(mode==3 || mode==7 || mode==8)?14u:13u)*4096-1<phys+offset || cpu!=__cosmos_smp_current_logical_cpu_id()) return 41;
+    __asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0xc0000080u));
+    uint64_t nx=(lo & 2048u) ? (1ULL<<63) : 0;
+    uint64_t *root=(uint64_t *)(uintptr_t)(offset+phys);
+    const uint64_t *live=(const uint64_t *)(uintptr_t)(offset+old);
+    if (!(live[VM13_SLOT]&1) || (live[VM13_SLOT]&4)) return 42;
+    ring113_pages(root,live,phys,nx);
+    struct cosmos_ipi_idtr gd,id;
+    __asm__ volatile("str %0; sgdt %1; sidt %2":"=r"(tr),"=m"(gd),"=m"(id)::"memory");
+    if (!gd.address || !id.address || id.limit!=4095) return 43;
+    /* A boot loader may leave a nonzero selector belonging to a prior GDT.
+     * A selector alone is insufficient evidence of a usable TSS. */
+    if (cpu==0 && !ring114_has_task((const uint8_t *)(uintptr_t)gd.address,gd.limit,tr)) {
+        __cosmos_ap_tss_install100(s_bsp_index);
+        if (__cosmos_ap_tss_status100(s_bsp_index)!=1) return 54;
+        __asm__ volatile("str %0; sgdt %1":"=r"(tr),"=m"(gd)::"memory");
+    }
+    if (!tr || (tr&7) || tr+15u>gd.limit) return 55;
+    __asm__ volatile("mov %%cs,%0; mov %%ds,%1; mov %%es,%2":"=r"(cs),"=r"(ds),"=r"(es));
+    unsigned next=(gd.limit+8u)&~7u;
+    if (next+32>4096 ||
+        !gd.address || !id.address || id.limit!=4095 || (cs&7) || !cs) return 43;
+    uint8_t *g=(uint8_t *)(root+3072);
+    for(unsigned i=0;i<=gd.limit;i++) g[i]=((const uint8_t *)(uintptr_t)gd.address)[i];
+    const uint8_t *d=g+tr;
+    if (!ring114_has_task(g,gd.limit,tr)) return 56;
+    uint64_t tss=d[2]|((uint64_t)d[3]<<8)|((uint64_t)d[4]<<16)|((uint64_t)d[7]<<24);
+    for(unsigned i=0;i<4;i++) tss|=(uint64_t)d[8+i]<<(32+i*8);
+    if (!tss || tss+104<tss) return 57;
+    /* Page 8 holds a private TSS. Pages 9 through 12 are a dedicated
+     * supervisor stack. The final 32 bytes hold the trusted continuation. */
+    uint8_t *copy=(uint8_t *)(root+4096);
+    for(unsigned i=0;i<104;i++) copy[i]=((const uint8_t *)(uintptr_t)tss)[i];
+    uint64_t top=(uintptr_t)(root+13*512-4);
+    uint64_t *continuation=root+13*512-4;
+    continuation[2]=0;
+    continuation[3]=0;
+    const volatile uint64_t *backing=0;
+    struct vm118 pager={.base=VM13_ADDR,.physical=phys+13*4096,.nx=nx,
+                        .pt=root+1536,.capacity=3};
+    struct vm125 cow={0};
+    if(mode>=7){
+        if(!nx) return 81;
+        if(!ring117_external(phys,frame,offset) || frame==old ||
+           (mode<=8 && frame==phys+13*4096) || !vm13_frame(frame,52,offset)) return 73;
+        cow.source=frame;
+        cow.original=(const volatile uint64_t *)(uintptr_t)(offset+frame);
+        if(mode<=8){
+            cow.destination=phys+13*4096;
+            cow.copy=root+13*512;
+            for(unsigned j=0;j<512;j++) if(cow.copy[j]) return 68;
+        }
+        for(unsigned j=0;j<512;j++) if(cow.original[j]!=vm125_word(j)) return 129;
+        pager.cow=&cow;
+        continuation[2]=(uintptr_t)&pager;
+        vm125_install(&cow,pager.pt,(uint8_t *)(root+2048)+64,mode);
+    }else if(mode==6){
+        if(!nx) return 81;
+        if(!vm118_add(&pager,3,2,1) || !vm118_add(&pager,5,1,0) ||
+           vm118_add(&pager,4,2,0) || !vm118_add(&pager,6,1,0) ||
+           !vm118_remove(&pager,6)) return 82;
+        for(unsigned i=13*512;i<16*512;i++) if(root[i]) return 68;
+        continuation[2]=(uintptr_t)&pager;
+        /* Store AL at two offsets, read a third, read-only page and
+         * store the sum back. R10 and AL must survive the traps. */
+        static const uint8_t program[]={0xb8,0x5a,0x0,0x0,0x0,0x49,0xba,0x0,0x30,0x0,0x0,0x0,0x40,0x0,0x0,0x41,0x88,0x42,0x11,0x4,0x1,0x41,0x88,0x82,0xff,0x1f,0x0,0x0,0x41,0xf,0xb6,0x8a,0x0,0x20,0x0,0x0,0x1,0xc8,0x41,0x88,0x42,0x15,0xcd,0x81,0xf,0xb};
+        for(unsigned i=0;i<sizeof(program);i++) ((uint8_t *)(root+2048))[64+i]=program[i];
+    } else if (mode>=3) {
+        if (root[1539]!=0) return 67;
+        if (mode==4) {
+            continuation[3]=1;
+        } else {
+            if (mode==3) frame=phys+13*4096;
+            if (!ring117_external(phys,frame,offset) || frame==old) return 73;
+            backing=(const volatile uint64_t *)(uintptr_t)(offset+frame);
+            for(unsigned i=0;i<512;i++) if(backing[i]!=0) return 68;
+            if (mode==5) root[1539]=frame|7|nx;
+            else continuation[2]=(uintptr_t)(root+1539);
+            continuation[3]=frame|7|nx;
+        }
+    }
+    struct cosmos_entry_selectors selectors;
+    if (!cosmos_prepare_entry(root+3072,512,gd.limit,copy,104,top,&selectors)) return 58;
+    struct cosmos_return_frame frames[2];
+    for(unsigned i=0;i<2;i++)
+        if (!cosmos_initial_frame(&frames[i],&selectors,VM13_ADDR+(mode>=6?64:mode>=3?48:mode==2?32:16)*i,VM13_ADDR+12288)) return 59;
+    /* LTR requires an available descriptor. Only clear busy in the copy
+     * so the original TR can be reloaded before switching the GDT back. */
+    g[tr+5]&=(uint8_t)~2u;
+    struct cosmos_idt_gate *table=(struct cosmos_idt_gate *)(root+3584);
+    for(unsigned i=0;i<256;i++) table[i]=((const struct cosmos_idt_gate *)(uintptr_t)id.address)[i];
+    cosmos_set_idt_gate(&table[129],(uintptr_t)(mode>=6?vm118_gate:ring113_gate),cs);
+    table[129].type_attributes=0xee;
+    cosmos_set_idt_gate(&table[14],(uintptr_t)(mode>=6?vm118_trap:ring113_fault),cs);
+    struct cosmos_ipi_idtr ng={selectors.limit,(uintptr_t)g}, ni={4095,(uintptr_t)table};
+    uint64_t saved_cr2;
+    __asm__ volatile("mov %%cr2,%0":"=r"(saved_cr2));
+    __asm__ volatile("lgdt %0; ltr %3; lidt %1; mov %2,%%cr3"::"m"(ng),"m"(ni),"r"(phys),"r"(selectors.tr):"memory");
+    uint32_t status=1;
+    /* A fault-owned process gets one entry. No restart after the fault. */
+    for(unsigned i=mode?1u:0u;i<(mode?2u:3u);i++) {
+        const struct cosmos_return_frame *f=&frames[i==1];
+        /* The synchronous diagnostic holds IF clear across the transition. */
+        uint32_t got=mode>=6?vm118_enter(top,f->cs,f->ss,f->rip,f->rsp):ring113_enter(top,f->cs,f->ss,f->rip,f->rsp);
+        if (got!=(mode>=9?0u:mode==4?3u:(i==1 && mode<3)?2u:1u)) { status=45+i; break; }
+    }
+    __asm__ volatile("mov %0,%%cr3; lidt %1; ltr %6; lgdt %2; mov %3,%%cr2; mov %4,%%ds; mov %5,%%es"
+        ::"r"(old),"m"(id),"m"(gd),"r"(saved_cr2),"r"(ds),"r"(es),"r"(tr):"memory");
+    uint16_t restored_tr;
+    __asm__ volatile("str %0":"=r"(restored_tr));
+    if (restored_tr!=tr) for (;;) __asm__ volatile("cli; hlt");
+    uint64_t check;
+    __asm__ volatile("mov %%cr3,%0":"=r"(check));
+    if (check!=old) {
+        /* Do not let the managed owner reclaim a still-selected root. */
+        __asm__ volatile("mov %1,%%cr3; mov %%cr3,%0":"=r"(check):"r"(old):"memory");
+        if (check!=old) for (;;) __asm__ volatile("cli; hlt");
+        return 48;
+    }
+    struct cosmos_ipi_idtr restored_gd,restored_id;
+    __asm__ volatile("sgdt %0; sidt %1":"=m"(restored_gd),"=m"(restored_id)::"memory");
+    if (restored_gd.address!=gd.address || restored_gd.limit!=gd.limit ||
+        restored_id.address!=id.address || restored_id.limit!=id.limit) {
+        __asm__ volatile("lgdt %0; lidt %1"::"m"(gd),"m"(id):"memory");
+        return 48;
+    }
+    if (root[2048]%256!=0x6a || root[3071]!=(mode?0u:42u)) return 49;
+    if(mode>=7){
+        unsigned checked=vm125_finish(&cow,pager.pt,mode);
+        return status==1?checked:status;
+    }
+    if(mode==6){
+        /* Private CR3 is inactive and PCID disabled. No other CPU has
+         * loaded it. Retire all leaves before closing the account. */
+        volatile uint64_t *pt=pager.pt;
+        int ok=status==1 && pager.used==7 && !pt[1];
+        for(unsigned j=0;j<3;j++){
+            uint64_t entry=pt[3+j];
+            pt[3+j]=0;
+            uint64_t expected=(pager.physical+j*4096)|nx|(j==2?5ULL:7ULL);
+            if((entry&~0x60ULL)!=expected || (entry&0x60)!=(j==2?32u:96u)) ok=0;
+        }
+        const volatile uint8_t *bytes=(const volatile uint8_t *)(root+13*512);
+        for(unsigned j=0;j<12288;j++)
+            if(bytes[j]!=(j==17?90:(j==21 || j==8191)?91:0)) ok=0;
+        return ok?83u:84u;
+    }
+    if (mode==4 && status==1) return (!root[1539] && !root[1537])?72u:67u;
+    if (mode==5) {
+        /* CR3 has been restored. Remove the private non-global mapping
+         * before the caller releases the process-owned frame. */
+        uint64_t entry=((volatile uint64_t *)root)[1539];
+        ((volatile uint64_t *)root)[1539]=0;
+        if (status!=1) return status;
+        if ((entry&~0x60ULL)!=continuation[3] || !(entry&64) ||
+            root[1537] || backing[0]!=0x5a) return 69;
+        for(unsigned i=1;i<512;i++) if(backing[i]) return 70;
+        return 74;
+    }
+    if (mode==3 && status==1) {
+        if (continuation[2] || (root[1539]&~0x60ULL)!=continuation[3] ||
+            !(root[1539]&64) || root[1537] || root[13*512]!=0x5a) return 69;
+        for(unsigned i=1;i<512;i++) if(root[13*512+i]) return 70;
+        return 71;
+    }
+    if (mode && status==1) return mode==1?60u:61u;
+    return status;
+}
+#endif
+
+/* One explicit BSP/AP transaction. The AP remains inside its interrupt
+ * handler until it has invalidated the changed translation and restored
+ * its original CR3. Never release the backing run on an uncertain exit. */
+#if defined(__x86_64__)
+uint32_t vm121_phase, vm121_dest;
+uint64_t vm121_root, vm121_old;
+static unsigned vm121_busy;
+
+static uint32_t vm121_run(uint64_t phys,uint32_t target)
+{
+    uint64_t offset=__get_limine_hhdm_offset(), old, cr4;
+    if(__cosmos_smp_current_logical_cpu_id()!=0) return 93;
+    if(!target || target>=__cosmos_smp_discovered_count()) return 94;
+    uint32_t index=target<=s_bsp_index?target-1:target;
+    if(!__cosmos_smp_ipi_cpu_ready(index) || !__atomic_load_n(&s_ipi_backend,__ATOMIC_ACQUIRE)) return 94;
+    __asm__ volatile("mov %%cr3,%0; mov %%cr4,%1":"=r"(old),"=r"(cr4));
+    if((cr4&0x21000) || !vm13_frame(old,52,offset) || !vm13_frame(phys,52,offset) ||
+       offset<0xffff800000000000ULL || (offset&4095) ||
+       phys+offset+24575<phys+offset || old-phys<24576) return 95;
+    const volatile uint64_t *live=(const volatile uint64_t *)(uintptr_t)(offset+old);
+    volatile uint64_t *p=(volatile uint64_t *)(uintptr_t)(offset+phys);
+    if(live[VM13_SLOT]) return 95;
+    for(unsigned i=0;i<512;i++) p[i]=live[i];
+    for(unsigned i=512;i<2048;i++) p[i]=0;
+    p[VM13_SLOT]=(phys+4096)|1;
+    p[512]=(phys+8192)|1;
+    p[1024]=(phys+12288)|1;
+    p[1536]=(phys+16384)|1;
+    p[2048]=0x1211;
+    p[2560]=0x1212;
+    vm121_old=old;
+    vm121_root=phys;
+    vm121_dest=s_cpus[index].lapic_id;
+    __atomic_store_n(&vm121_phase,1,__ATOMIC_RELEASE);
+    uint64_t expected=__cosmos_smp_ipi_send(index);
+    uint32_t result=96;
+    if(expected){
+        for(unsigned i=0;i<2000000;i++){
+            unsigned phase=__atomic_load_n(&vm121_phase,__ATOMIC_ACQUIRE);
+            if(phase>=3) break;
+            __asm__ volatile("pause");
+        }
+        if(__atomic_load_n(&vm121_phase,__ATOMIC_ACQUIRE)==3){
+            const volatile uint64_t *view=(const volatile uint64_t *)(uintptr_t)VM13_ADDR;
+            __asm__ volatile("mov %0,%%cr3"::"r"(phys):"memory");
+            uint64_t first=*view;
+            __atomic_store_n(p+1536,(phys+20480)|1,__ATOMIC_RELEASE);
+            __asm__ volatile("invlpg (%0)"::"r"(view):"memory");
+            uint64_t second=*view;
+            unsigned ready=3;
+            int changed=__atomic_compare_exchange_n(&vm121_phase,&ready,4,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+            __asm__ volatile("mov %0,%%cr3"::"r"(old):"memory");
+            uint64_t restored;
+            __asm__ volatile("mov %%cr3,%0":"=r"(restored));
+            if(restored!=old) for(;;) __asm__ volatile("cli; hlt");
+            result=changed && first==0x1211 && second==0x1212 ? 1u:97u;
+        }
+    }
+    unsigned armed=1;
+    if(__atomic_compare_exchange_n(&vm121_phase,&armed,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 96;
+    for(unsigned i=0;i<6000000;i++){
+        unsigned phase=__atomic_load_n(&vm121_phase,__ATOMIC_ACQUIRE);
+        if(phase>=5){
+            if(phase!=5) return 98;
+            if(__cosmos_smp_ipi_received()>=expected) return result;
+        }
+        __asm__ volatile("pause");
+    }
+    return 99;
+}
+#endif
+
+uint32_t __cosmos_shared121(uint64_t phys,uint32_t target)
+{
+#if defined(__x86_64__)
+    if(__atomic_exchange_n(&vm121_busy,1,__ATOMIC_ACQUIRE)) return 100;
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=vm121_run(phys,target);
+    if(result!=99) __atomic_store_n(&vm121_busy,0,__ATOMIC_RELEASE);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)target; return 2;
+#endif
+}
+
+#if defined(__x86_64__)
+#include "vm122.h"
+static unsigned vm122_start(uint64_t phys,unsigned count,unsigned rounds)
+{
+    if(__cosmos_smp_current_logical_cpu_id()!=0) return 93;
+    if(count<2 || count>COSMOS_SMP_MAX_CPUS || count!=__cosmos_smp_discovered_count() ||
+       s_bsp_index>=count || !rounds || rounds>32 ||
+       !__atomic_load_n(&s_ipi_backend,__ATOMIC_ACQUIRE)) return 94;
+    uint64_t old=vm122_current(),offset=__get_limine_hhdm_offset();
+    if(!vm122_compatible() || !vm13_frame(old,52,offset) ||
+       !vm13_frame(phys,52,offset) || !vm13_frame(phys+28672,52,offset) ||
+       offset<0xffff800000000000ULL || (offset&4095) || old-phys<32768 ||
+       phys+offset+32767<phys+offset) return 95;
+    unsigned ids[COSMOS_SMP_MAX_CPUS],indices[COSMOS_SMP_MAX_CPUS],n=0;
+    for(unsigned i=0;i<count;i++){
+        if(i==s_bsp_index) continue;
+        unsigned id=s_cpus[i].lapic_id;
+        if(id>=256 || id==s_cpus[s_bsp_index].lapic_id || !__cosmos_smp_ipi_cpu_ready(i)) return 94;
+        for(unsigned j=0;j<n;j++) if(ids[j]==id) return 94;
+        ids[n]=id;
+        indices[n++]=i;
+    }
+    const volatile uint64_t *live=(const volatile uint64_t *)(uintptr_t)(offset+old);
+    volatile uint64_t *p=(volatile uint64_t *)(uintptr_t)(offset+phys);
+    if(live[VM13_SLOT]) return 95;
+    for(unsigned i=0;i<512;i++) p[i]=live[i];
+    for(unsigned i=512;i<2048;i++) p[i]=0;
+    p[VM13_SLOT]=(phys+4096)|1;
+    p[512]=(phys+8192)|1;
+    p[1024]=(phys+12288)|1;
+    unsigned result=vm122_execute(p,phys,rounds,ids,indices,n);
+    /* Discard the guard-check pointer only after all receivers have left.
+     * Status 99 retains both the run and the transaction lock. */
+    if(result!=99) vm123_table=0;
+    return result;
+}
+#endif
+
+uint32_t __cosmos_all122(uint64_t phys,uint32_t count,uint32_t rounds)
+{
+#if defined(__x86_64__)
+    if(__atomic_exchange_n(&vm121_busy,1,__ATOMIC_ACQUIRE)) return 100;
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    unsigned result=vm122_start(phys,count,rounds);
+    if(result!=99) __atomic_store_n(&vm121_busy,0,__ATOMIC_RELEASE);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)count; (void)rounds; return 2;
+#endif
+}
+
+uint32_t __cosmos_pool119(uint64_t phys,uint32_t phase,uint32_t worker)
+{
+#if defined(__x86_64__)
+    uint64_t offset=__get_limine_hhdm_offset();
+    if(offset<0xffff800000000000ULL || !vm13_frame(phys,52,offset) ||
+       phys+offset+18*4096-1<phys+offset) return 41;
+    struct vm118 *pool=(struct vm118 *)(uintptr_t)(offset+phys);
+    if(phase!=1) return vm119_pool(pool,phys,phase,worker);
+    /* Attribute only a successful bounded resolver batch to its actual CPU.
+     * Keep the worker local through the sample and the batch. */
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t cpu=__cosmos_smp_current_logical_cpu_id();
+    uint32_t result=vm119_pool(pool,phys,phase,worker);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    if(result!=1) return result;
+    return cpu<256 ? 256u+cpu : 89u;
+#else
+    (void)phys; (void)phase; (void)worker;
+    return 2;
+#endif
+}
+
+uint32_t __cosmos_ring113(uint64_t phys, uint32_t cpu)
+{
+#if defined(__x86_64__)
+    uint64_t offset=__get_limine_hhdm_offset(), flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=ring113_local(phys,cpu,offset,0,0);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)cpu; return 2;
+#endif
+}
+
+uint32_t __cosmos_cow125(uint64_t phys,uint32_t cpu,uint32_t mode,uint64_t source)
+{
+#if defined(__x86_64__)
+    if(mode<7 || mode>10) return 62;
+    uint64_t offset=__get_limine_hhdm_offset(),flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=ring113_local(phys,cpu,offset,mode,source);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)cpu; (void)mode; (void)source; return 2;
+#endif
+}
+
+uint32_t __cosmos_fault115(uint64_t phys, uint32_t cpu, uint32_t mode)
+{
+#if defined(__x86_64__)
+    if (mode!=1 && mode!=2 && mode!=3 && mode!=6) return 62;
+    uint64_t offset=__get_limine_hhdm_offset(),flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=ring113_local(phys,cpu,offset,mode,0);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)cpu; (void)mode; return 2;
+#endif
+}
+
+/* A zero frame requests the initial missing-page trap. A nonzero frame
+ * retries the fixed instruction after allocation in managed worker context. */
+uint32_t __cosmos_demand117(uint64_t phys, uint32_t cpu, uint64_t frame)
+{
+#if defined(__x86_64__)
+    uint64_t offset=__get_limine_hhdm_offset(),flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=ring113_local(phys,cpu,offset,frame?5u:4u,frame);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)cpu; (void)frame; return 2;
+#endif
+}
+
+/* Two independent scheduler-owned diagnostic bindings. Every entry point is serialized
+ * by the scheduler gate with local interrupts masked. No AP shares a root. */
+#if defined(__x86_64__)
+struct vm14_binding {
+    uint64_t original, root, offset;
+    uint32_t cpu, failed, active;
+    uint64_t frames[5], pid;
+};
+
+
+static inline uint64_t vm14_read(void)
+{
+    uint64_t value;
+    __asm__ volatile("mov %%cr3,%0" : "=r"(value) :: "memory");
+    return value;
+}
+
+static inline void vm14_load(uint64_t value)
+{
+    __asm__ volatile("mov %0,%%cr3" :: "r"(value) : "memory");
+    if (vm14_read() != value)
+        for (;;) __asm__ volatile("cli; hlt" ::: "memory");
+}
+
+/* Refresh borrowed top-level entries on every dispatch. Never propagate
+ * private entries to the live kernel root or free borrowed subtrees. */
+static int vm14_refresh(uint64_t *private_root, const volatile uint64_t *live)
+{
+    if (live[VM13_SLOT] != 0) return 0;
+    for (unsigned i = 0; i < 512; ++i)
+        if (i != VM13_SLOT) private_root[i] = live[i];
+    return 1;
+}
+
+static int vm14_marker(const struct vm14_binding *binding, unsigned slot)
+{
+    return vm14_read() == binding->root &&
+           *(const volatile uint64_t *)(uintptr_t)VM13_ADDR ==
+            (binding->pid ? binding->pid :
+             (slot == 0 ? 0x13579bdfULL : 0x2468ace0ULL));
+}
+#endif
+
+/* Verify the exact private path recorded before first activation. Hardware
+ * may set Accessed. Neither Dirty nor a change to the frame chain is valid. */
+#if defined(__x86_64__)
+static int vm16_path(const struct vm14_binding *binding, uint64_t live, unsigned bits)
+{
+    const struct vm14_binding *b = binding;
+    for (unsigned i = 0; i < 5; i++) {
+        uint64_t p = b->frames[i];
+        if (!vm13_frame(p, bits, b->offset) || p == live) return 0;
+        if (i == 4) break;
+        const volatile uint64_t *page = (const volatile uint64_t *)(uintptr_t)(b->offset + p);
+        uint64_t entry = page[i ? 0u : VM13_SLOT] & ~(1ULL << 5);
+        if (!i) entry &= ~(1ULL << 63);
+        uint64_t flags = !i ? 1ULL : (i == 3 ? 5ULL : 7ULL);
+        if (entry != (b->frames[i+1] | flags)) return 0;
+    }
+    return 1;
+}
+#endif
+
+struct vm14_binding;
+uint32_t __cosmos_vm_words018(void)
+{
+#if defined(__x86_64__)
+    return (uint32_t)((sizeof(struct vm14_binding) + 7u) / 8u);
+#else
+    return 1u;
+#endif
+}
+
+static uint32_t vm16_activate(struct vm14_binding *binding, uint64_t root, uint64_t leaf, uint32_t cpu, uint32_t slot, int moving, uint64_t pid)
+{
+#if defined(__x86_64__)
+    if (!binding || cpu != __cosmos_smp_current_logical_cpu_id()) return 3;
+
+    if (binding->active) return 3;
+    uint64_t cr4, original = vm14_read(), offset = __get_limine_hhdm_offset();
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
+    if ((cr4 & ((1ULL << 12) | (1ULL << 17))) ||
+        offset < 0xffff800000000000ULL || (offset & 4095u)) return 2;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(0x80000000u), "c"(0u));
+    if (eax < 0x80000008u) return 2;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(0x80000008u), "c"(0u));
+    unsigned bits = eax & 255u, used = 0;
+    uint64_t seen[5], live = original & VM13_MASK;
+    if (bits < 36 || bits > 52 || !vm13_frame(live,bits,offset)) return 2;
+    if (moving) {
+        if (binding->cpu == cpu || binding->failed || binding->offset != offset ||
+            binding->root != root || binding->frames[4] != leaf ||
+            !vm16_path(binding,live,bits)) return 3;
+    } else {
+        if (!vm17_walk(pid != 0,root,leaf,offset,bits,seen,&used)) return 3;
+        binding->pid = pid;
+        for (unsigned i = 0; i < used; ++i)
+            binding->frames[i] = seen[i];
+    }
+    for (unsigned i = 0; i < used; ++i)
+        if (seen[i] == live) return 3;
+    uint64_t *table = (uint64_t *)(uintptr_t)(offset + root);
+    if (!vm14_refresh(table,(const volatile uint64_t *)(uintptr_t)(offset + live))) return 4;
+    __asm__ volatile("rdmsr" : "=a"(eax), "=d"(edx) : "c"(0xc0000080u));
+    table[VM13_SLOT] = (table[VM13_SLOT] & VM13_MASK) | 1ULL |
+                       ((eax & (1u << 11)) ? (1ULL << 63) : 0ULL);
+    binding->original = original;
+    binding->root = root;
+    binding->offset = offset;
+    binding->cpu = cpu;
+    binding->failed = 0;
+    vm14_load(root);
+    if (vm14_marker(binding,slot)) { binding->active = 1; return 1; }
+    vm14_load(original);
+    return 5;
+#else
+    (void)binding; (void)pid; (void)moving; (void)root; (void)leaf; (void)slot; (void)cpu;
+    return 2;
+#endif
+}
+
+uint32_t __cosmos_vm_bind018(struct vm14_binding *binding, uint64_t root, uint64_t leaf, uint32_t cpu, uint32_t slot)
+{
+    return vm16_activate(binding,root,leaf,cpu,slot,0,0);
+}
+
+uint32_t __cosmos_vm_arrive018(struct vm14_binding *binding, uint64_t root, uint64_t leaf, uint32_t cpu, uint32_t slot)
+{
+    return vm16_activate(binding,root,leaf,cpu,slot,1,0);
+}
+
+uint32_t __cosmos_vm_dispatch018(struct vm14_binding *binding, uint32_t cpu, uint32_t entering, uint32_t slot)
+{
+#if defined(__x86_64__)
+    if (!binding) return 0;
+    if (cpu != binding->cpu || cpu != __cosmos_smp_current_logical_cpu_id()) {
+        /* A rejected incoming migration has no private mapping. Never let
+         * a mismatched outgoing CPU continue on an owned root. */
+        if (!entering && vm14_read() == binding->root)
+            for (;;) __asm__ volatile("cli; hlt" ::: "memory");
+        binding->failed = 1;
+        return 0;
+    }
+    if (!entering) {
+        if (!binding->active) return 0;
+        if (!vm14_marker(binding,slot)) binding->failed = 1;
+        vm14_load(binding->original);
+        binding->active = 0;
+        return !binding->failed;
+    }
+    if (binding->active || binding->failed || vm14_read() != binding->original ||
+        !vm14_refresh((uint64_t *)(uintptr_t)(binding->offset + binding->root),
+           (const volatile uint64_t *)(uintptr_t)(binding->offset + (binding->original & VM13_MASK)))) {
+        binding->failed = 1;
+        return 0;
+    }
+    vm14_load(binding->root);
+    if (vm14_marker(binding,slot)) { binding->active = 1; return 1; }
+    binding->failed = 1;
+    vm14_load(binding->original);
+    return 0;
+#else
+    (void)binding; (void)slot; (void)cpu; (void)entering;
+    return 0;
+#endif
+}
+
+uint32_t __cosmos_vm_token018(struct vm14_binding *binding, uint32_t cpu, uint64_t expected)
+{
+#if defined(__x86_64__)
+    if (!binding || !binding->active || binding->failed || cpu != binding->cpu ||
+        cpu != __cosmos_smp_current_logical_cpu_id() || !vm14_marker(binding,0)) return 0;
+    return *(const volatile uint64_t *)(uintptr_t)(VM13_ADDR + 8ULL) == expected;
+#else
+    (void)binding; (void)cpu; (void)expected;
+    return 0;
+#endif
+}
+
+uint32_t __cosmos_process_bind018(struct vm14_binding *binding, uint64_t root, uint64_t leaf, uint32_t cpu, uint32_t slot, uint64_t pid)
+{
+    if (!pid) return 3;
+    return vm16_activate(binding,root,leaf,cpu,slot,0,pid);
+}
+
+uint32_t __cosmos_process_read018(struct vm14_binding *binding, uint32_t cpu, uint32_t slot, uint64_t pid, uint64_t expected)
+{
+#if defined(__x86_64__)
+    if (!binding || !pid || cpu != __cosmos_smp_current_logical_cpu_id()) return 0;
+    const struct vm14_binding *b = binding;
+    if (!b->active || b->failed || b->cpu != cpu || b->pid != pid || !vm14_marker(binding,slot)) return 0;
+    return *(const volatile uint64_t *)(uintptr_t)(VM13_ADDR + 8ULL) == expected;
+#else
+    (void)binding; (void)cpu; (void)slot; (void)pid; (void)expected;
+    return 0;
+#endif
 }

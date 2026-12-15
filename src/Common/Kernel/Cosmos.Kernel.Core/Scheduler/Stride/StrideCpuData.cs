@@ -21,12 +21,8 @@ internal class StrideCpuData
     public ulong LastPassUpdate { get; internal set; }
 
     /// <summary>
-    /// Run queue sorted by Pass value (ascending). Pre-sized to the thread
-    /// registry limit: InsertByPass runs in interrupt context (the tick's
-    /// OnThreadYield and the sleep-expiry OnThreadReady), and a List growth
-    /// there is an allocation inside the tick, the case the plugging guide
-    /// forbids. Mutex and InterruptEvent pre-size their wait lists for the
-    /// same reason.
+    /// Run queue sorted by pass. The manager replaces it alongside the
+    /// registry before a tick could require an allocation.
     /// </summary>
-    public List<SchedulerThread> RunQueue { get; } = new(SchedulerThread.MaxThreadCount);
+    public List<SchedulerThread> RunQueue { get; internal set; } = new(SchedulerManager.Threads?.Length ?? 0);
 }

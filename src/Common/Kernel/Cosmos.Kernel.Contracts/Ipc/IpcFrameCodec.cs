@@ -50,8 +50,8 @@ public static class IpcFrameCodec
     /// <summary>Fixed encoded header size: magic(4), version(2), flags(2), operation(4), length(4), correlation(8).</summary>
     public const int HeaderLength = 24;
 
-    /// <summary>Maximum accepted payload size for version 1 (64 KiB).</summary>
-    public const int MaxPayloadLength = 65536;
+    /// <summary>Largest body representable with its header in a single .NET span.</summary>
+    public const int MaxPayloadLength = int.MaxValue - HeaderLength;
 
     /// <summary>Current wire protocol version.</summary>
     public const ushort CurrentVersion = 1;
@@ -96,7 +96,7 @@ public static class IpcFrameCodec
     public static bool TryRead(ReadOnlySpan<byte> frame, out IpcFrameHeader header)
     {
         header = default;
-        if (frame.Length < HeaderLength || frame.Length > HeaderLength + MaxPayloadLength)
+        if (frame.Length < HeaderLength)
         {
             return false;
         }

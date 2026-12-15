@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -24,6 +25,448 @@ public static class SchedulerManager
     private static SpinLock s_globalLock;
     private static bool s_enabled;
     private static uint s_nextThreadId;
+
+    // Independent address-space owners. Published slots need no allocation
+    // on the interrupt path. Mutations are serialized by s_globalLock.
+    private struct RootBinding
+    {
+        internal SchedulerThread? Owner { get; set; }
+        internal bool Active { get; set; }
+        internal bool Failed { get; set; }
+        internal bool Transferring { get; set; }
+        internal uint Destination { get; set; }
+        internal ulong StartNs { get; set; }
+        internal uint Resumes { get; set; }
+        internal ulong Root { get; set; }
+        internal ulong Leaf { get; set; }
+        internal DiagnosticRootNative? Native { get; set; }
+        internal ProcessRecord? Process { get; set; }
+    }
+
+    private static RootBinding[] s_roots = null!;
+    private static ProcessRecord?[] s_processes = null!;
+    private static ulong s_completedProcesses;
+    private static int s_processCount;
+    private static int s_peakProcesses;
+    private static int s_peakMembers;
+    private static int s_members;
+    private static int s_boundRoots;
+
+    private static ulong s_lastPid;
+
+    internal static bool RegisterProcess(ProcessRecord process)
+    {
+        while (true)
+        {
+            EnsureRegistryRoom();
+            using var gate = s_globalLock.AcquireIrqSafe();
+            if (process.Id != 0 || process.Stopping || s_lastPid == ulong.MaxValue)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < s_processes.Length; i++)
+            {
+                if (s_processes[i] != null)
+                {
+                    continue;
+                }
+
+                process.Index = i;
+                process.PeakPages = process.Account.Pages;
+                process.Id = ++s_lastPid;
+                s_processes[i] = process;
+                s_processCount++;
+                if (s_processCount > s_peakProcesses)
+                {
+                    s_peakProcesses = s_processCount;
+                }
+
+                return true;
+            }
+
+            // Another creator filled the last slot before the lock was taken.
+        }
+    }
+
+    // A close request prevents new members. Only the last departing member
+    // can claim cleanup. Run the page scrub outside the scheduler lock.
+    private static bool ClaimCleanup(ProcessRecord process)
+    {
+        if (!process.Stopping || process.Members != 0 || process.Claimed)
+        {
+            return false;
+        }
+
+        process.Claimed = true;
+        return true;
+    }
+
+    private static void FinishProcess(ProcessRecord process)
+    {
+        process.Account.Close();
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            if (process.Id != 0 && s_processes[process.Index] == process)
+            {
+                s_processes[process.Index] = null;
+                s_processCount--;
+                s_completedProcesses++;
+            }
+        }
+
+        process.Closed.Signal();
+    }
+
+    internal static int ProcessCapacity => s_processes?.Length ?? 0;
+
+    internal static ProcessRecord? FindProcess(ulong pid)
+    {
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            foreach (ProcessRecord? item in s_processes)
+            {
+                if (item != null && item.Id == pid)
+                {
+                    return item;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    internal static void RegistryTotals(out int current, out int peak, out int members,
+        out int peakMembers, out ulong completed)
+    {
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            current = s_processCount;
+            peak = s_peakProcesses;
+            members = s_members;
+            peakMembers = s_peakMembers;
+            completed = s_completedProcesses;
+        }
+    }
+
+    internal static bool ProcessSnapshot(int index, out ulong pid, out int members,
+        out ulong pages, out ulong runtime, out bool stopping)
+    {
+        pid = pages = runtime = 0;
+        members = 0;
+        stopping = false;
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            if ((uint)index >= (uint)s_processes.Length || s_processes[index] is not ProcessRecord process)
+            {
+                return false;
+            }
+
+            pid = process.Id;
+            members = process.Members;
+            pages = process.Claimed ? 0 : process.PeakPages;
+            stopping = process.Stopping;
+            runtime = process.ExitedNs;
+            foreach (RootBinding item in s_roots)
+            {
+                if (item.Process == process && item.Owner != null)
+                {
+                    runtime += item.Owner.TotalRuntime - item.StartNs;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    internal static bool MemberSnapshot(ulong pid, int slot, out uint tid, out uint cpu,
+        out ulong runtime, out uint resumes, out bool active)
+    {
+        tid = cpu = resumes = 0;
+        runtime = 0;
+        active = false;
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            if ((uint)slot >= (uint)s_roots.Length)
+            {
+                return false;
+            }
+
+            RootBinding item = s_roots[slot];
+            if (item.Process == null || item.Process.Id != pid || item.Owner == null)
+            {
+                return false;
+            }
+
+            tid = item.Owner.Id;
+            cpu = item.Owner.CpuId;
+            runtime = item.Owner.TotalRuntime - item.StartNs;
+            resumes = item.Resumes;
+            active = item.Active;
+            return true;
+        }
+    }
+
+    internal static void StopProcess(ProcessRecord process)
+    {
+        bool reclaim;
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            process.Stopping = true;
+            reclaim = ClaimCleanup(process);
+        }
+
+        if (reclaim)
+        {
+            FinishProcess(process);
+        }
+    }
+
+    internal static bool CheckProcessPage(ProcessRecord process, uint slot, int members, ulong token)
+    {
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            ref RootBinding binding = ref s_roots[slot];
+            return binding.Process == process && binding.Owner == CurrentCpuState?.CurrentThread &&
+                (members < 0 || process.Members == members) && binding.Active && !binding.Failed &&
+                binding.Native!.ReadProcess(GetCurrentCpuId(), slot, process.Id, token) == 1;
+        }
+    }
+
+    internal static uint BindDiagnosticRoot(ulong root, ulong leaf, uint slot, ProcessRecord? process = null)
+    {
+        if (!InternalCpu.InterruptsEnabled || !s_enabled)
+        {
+            return 6;
+        }
+
+        DiagnosticRootNative native = new();
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            uint cpu = GetCurrentCpuId();
+            SchedulerThread? owner = GetCpuState(cpu)?.CurrentThread;
+            ProcessRecord.Channel? channel = null;
+            if (process?.Workers is ProcessRecord.Channel[] workers)
+            {
+                if (slot >= workers.Length)
+                {
+                    return 13;
+                }
+
+                channel = workers[slot];
+                // Services use the highest vacant slot. No slot is reserved.
+                int free = s_roots.Length - 1;
+                while (free >= 0 && s_roots[free].Owner != null)
+                {
+                    free--;
+                }
+
+                if (free < 0)
+                {
+                    return 6;
+                }
+
+                slot = (uint)free;
+            }
+
+            if (slot >= s_roots.Length)
+            {
+                return 6;
+            }
+
+            ref RootBinding binding = ref s_roots[slot];
+            if (!s_enabled || s_currentScheduler is not Stride.StrideScheduler ||
+                binding.Owner != null || owner == null || owner.IsIdle || owner.CpuId != cpu ||
+                owner.State != SchedulerThreadState.Running || owner.AddressSlotPlusOne != 0 ||
+                (owner.Flags & (SchedulerThreadFlags.Managed | SchedulerThreadFlags.Pinned)) != SchedulerThreadFlags.Managed)
+            {
+                return 6;
+            }
+
+            if (process != null && (process.Id == 0 || process.Stopping || process.Leaf != leaf ||
+                root != (channel?.Root ?? (slot == 0 ? process.First : process.Second))))
+            {
+                return 13;
+            }
+
+            foreach (RootBinding other in s_roots)
+            {
+                bool shared = process != null && process == other.Process;
+                if (other.Owner != null && (root == other.Root || (!shared && leaf == other.Leaf) ||
+                    root == other.Leaf || leaf == other.Root))
+                {
+                    return 3;
+                }
+            }
+
+            uint result = process == null
+                ? native.Bind(root, leaf, cpu, slot)
+                : native.BindProcess(root, leaf, cpu, slot, process.Id);
+            if (result == 1)
+            {
+                owner.Flags |= SchedulerThreadFlags.Pinned;
+                owner.AddressSlotPlusOne = (int)slot + 1;
+                binding = new RootBinding
+                {
+                    Owner = owner,
+                    Active = true,
+                    Root = root,
+                    Leaf = leaf,
+                    Process = process,
+                    StartNs = owner.TotalRuntime,
+                    Native = native,
+                };
+                channel?.Slot = slot;
+
+                if (process != null)
+                {
+                    process.Members++;
+                    s_members++;
+                    if (s_members > s_peakMembers)
+                    {
+                        s_peakMembers = s_members;
+                    }
+                }
+                s_boundRoots++;
+            }
+
+            return result;
+        }
+    }
+
+    private static void LeaveRoot(uint cpu, uint slot, ref RootBinding binding)
+    {
+        if (binding.Active)
+        {
+            binding.Failed |= binding.Native!.Dispatch(cpu, 0, slot) != 1;
+            binding.Active = false;
+        }
+    }
+
+    private static void EnterRoot(uint cpu, uint slot, ref RootBinding binding)
+    {
+        if (!binding.Failed)
+        {
+            if (binding.Transferring)
+            {
+                binding.Active = cpu == binding.Destination &&
+                    binding.Native!.Arrive(binding.Root, binding.Leaf, cpu, slot) == 1;
+                binding.Transferring = false;
+            }
+            else
+            {
+                binding.Active = binding.Native!.Dispatch(cpu, 1, slot) == 1;
+            }
+
+            if (binding.Active)
+            {
+                binding.Resumes++;
+            }
+            else
+            {
+                binding.Failed = true;
+            }
+        }
+    }
+
+    private static void DispatchDiagnosticRoot(uint cpu, SchedulerThread? prev, SchedulerThread next)
+    {
+        if (s_boundRoots == 0)
+        {
+            return;
+        }
+
+        // Constant time regardless of the number of registered processes.
+        if (prev != null && prev.AddressSlotPlusOne != 0)
+        {
+            uint outgoing = (uint)(prev.AddressSlotPlusOne - 1);
+            LeaveRoot(cpu, outgoing, ref s_roots[outgoing]);
+        }
+
+        if (next.AddressSlotPlusOne != 0)
+        {
+            uint incoming = (uint)(next.AddressSlotPlusOne - 1);
+            EnterRoot(cpu, incoming, ref s_roots[incoming]);
+        }
+    }
+
+    private static uint ClearDiagnosticRoot(SchedulerThread owner, out ProcessRecord? cleanup)
+    {
+        cleanup = null;
+        if (owner.AddressSlotPlusOne == 0)
+        {
+            return 8;
+        }
+
+        uint slot = (uint)(owner.AddressSlotPlusOne - 1);
+        ref RootBinding binding = ref s_roots[slot];
+        if (binding.Owner != owner || (binding.Active && CurrentCpuState?.CurrentThread != owner))
+        {
+            return 8;
+        }
+
+        LeaveRoot(GetCurrentCpuId(), slot, ref binding);
+        owner.Flags &= ~SchedulerThreadFlags.Pinned;
+        uint status = binding.Resumes == 0 ? 7u : 1u;
+        if (binding.Failed)
+        {
+            status = 5;
+        }
+
+        if (binding.Process is ProcessRecord process)
+        {
+            process.ExitedNs += owner.TotalRuntime - binding.StartNs;
+            process.Members--;
+            s_members--;
+            if (ClaimCleanup(process))
+            {
+                cleanup = process;
+            }
+        }
+
+        owner.AddressSlotPlusOne = 0;
+        binding = default;
+        s_boundRoots--;
+        return status;
+    }
+
+    // Require a fresh switch-out and resume after both bindings exist.
+    internal static bool StartRootObservation(uint slot)
+    {
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            ref RootBinding binding = ref s_roots[slot];
+            if (s_roots[0].Owner == null || s_roots[1].Owner == null || !binding.Active || binding.Owner != CurrentCpuState?.CurrentThread)
+            {
+                return false;
+            }
+
+            binding.Resumes = 0;
+            return true;
+        }
+    }
+
+    internal static uint UnbindDiagnosticRoot()
+    {
+        ProcessRecord? cleanup;
+        uint status;
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            SchedulerThread? owner = CurrentCpuState?.CurrentThread;
+            if (owner == null)
+            {
+                return 8;
+            }
+
+            status = ClearDiagnosticRoot(owner, out cleanup);
+        }
+
+        if (cleanup != null)
+        {
+            FinishProcess(cleanup);
+        }
+        return status;
+    }
 
     // Global thread registry: tracks ALL live threads across all states
     // (Running, Ready, Blocked, Sleeping). Used by GC to scan all thread stacks.
@@ -100,8 +543,11 @@ public static class SchedulerManager
             s_cpuStates[i] = new PerCpuState { CpuId = i };
         }
 
-        // Pre-allocate thread registry
-        s_allThreads = new SchedulerThread?[SchedulerThread.MaxThreadCount];
+        // Boot storage follows discovered CPUs. Subsequent growth is demand driven.
+        int initial = checked((int)cpuCount + 1);
+        s_roots = new RootBinding[initial];
+        s_processes = new ProcessRecord?[initial];
+        s_allThreads = new SchedulerThread?[initial];
         s_allThreadCount = 0;
 
         Runtime.DebugLiveSnapshot.Initialize();
@@ -261,9 +707,15 @@ public static class SchedulerManager
         var state = s_cpuStates[cpuId];
         state.IdleThread = idleThread;
         state.CurrentThread = idleThread;
-        using (s_globalLock.AcquireIrqSafe())
+        while (true)
         {
-            RegisterThread(idleThread);
+            EnsureRegistryRoom();
+            using var gate = s_globalLock.AcquireIrqSafe();
+            if (s_allThreadCount < s_allThreads!.Length)
+            {
+                RegisterThread(idleThread);
+                break;
+            }
         }
     }
 
@@ -429,7 +881,7 @@ public static class SchedulerManager
     /// <summary>
     /// Returns the thread registry array. Safe to call from GC (no allocations).
     /// </summary>
-    internal static SchedulerThread?[]? Threads => s_allThreads;
+    internal static SchedulerThread?[]? Threads => Volatile.Read(ref s_allThreads);
 
     /// <summary>
     /// Returns the number of registered threads. Safe to call from GC.
@@ -537,9 +989,7 @@ public static class SchedulerManager
             }
         }
 
-        Serial.WriteString("[SCHED] WARNING: Thread registry full, cannot register thread ");
-        Serial.WriteNumber(thread.Id);
-        Serial.WriteString("\n");
+        Panic.Halt("Thread registration lost its scheduler slot");
     }
 
     /// <summary>
@@ -593,6 +1043,71 @@ public static class SchedulerManager
     }
 
 
+    // Allocate replacements before taking the IRQ-safe scheduler gate. On a
+    // racing resize discard the unused buffers. Never grow in an IRQ callback.
+    private static void EnsureRegistryRoom()
+    {
+        int old;
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            old = s_allThreads!.Length;
+            if (s_allThreadCount < old && s_processCount < old)
+            {
+                return;
+            }
+        }
+
+        int size = (int)Math.Min((long)Array.MaxLength, old + Math.Max(1L, old / 2L));
+        if (size <= old)
+        {
+            throw new InvalidOperationException("The runtime cannot represent a larger registry array.");
+        }
+
+        SchedulerThread?[] threads = new SchedulerThread?[size];
+        RootBinding[] roots = new RootBinding[size];
+        ProcessRecord?[] records = new ProcessRecord?[size];
+        PerCpuState[] cpus = s_cpuStates!;
+        List<SchedulerThread>[] queues = new List<SchedulerThread>[cpus.Length];
+        for (int i = 0; i < cpus.Length; i++)
+        {
+            queues[i] = new List<SchedulerThread>(size);
+        }
+
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            SchedulerThread?[] current = s_allThreads!;
+            if (current.Length != old)
+            {
+                return;
+            }
+
+            for (int i = 0; i < old; i++)
+            {
+                threads[i] = current[i];
+                roots[i] = s_roots[i];
+                records[i] = s_processes[i];
+            }
+
+            for (int i = 0; i < cpus.Length; i++)
+            {
+                if (cpus[i].SchedulerData is Stride.StrideCpuData stride)
+                {
+                    List<SchedulerThread> oldQueue = stride.RunQueue;
+                    for (int j = 0; j < oldQueue.Count; j++)
+                    {
+                        queues[i].Add(oldQueue[j]);
+                    }
+
+                    stride.RunQueue = queues[i];
+                }
+            }
+
+            s_roots = roots;
+            s_processes = records;
+            Volatile.Write(ref s_allThreads, threads);
+        }
+    }
+
     // ========== Thread Operations ==========
 
     internal static void CreateThread(uint cpuId, SchedulerThread thread)
@@ -602,11 +1117,19 @@ public static class SchedulerManager
         ThrowIfSchedulerNotSet();
 
         Serial.WriteString("[SCHED] CreateThread: entering\n");
-        using (s_globalLock.AcquireIrqSafe())
+        while (true)
         {
+            EnsureRegistryRoom();
+            using var gate = s_globalLock.AcquireIrqSafe();
+            if (s_allThreadCount == s_allThreads!.Length)
+            {
+                continue;
+            }
+
             RegisterThread(thread);
             var state = s_cpuStates[cpuId];
             s_currentScheduler.OnThreadCreate(state, thread);
+            break;
         }
         Serial.WriteString("[SCHED] CreateThread: done\n");
     }
@@ -729,9 +1252,15 @@ public static class SchedulerManager
         Serial.WriteNumber(thread.Id);
         Serial.WriteString("\n");
 
+        ProcessRecord? cleanup = null;
         using (s_globalLock.AcquireIrqSafe())
         {
             PerCpuState state = s_cpuStates[cpuId];
+
+            if (thread.AddressSlotPlusOne != 0)
+            {
+                ClearDiagnosticRoot(thread, out cleanup);
+            }
 
             // Return TLAB and track unused bytes before unregistering
             if (GarbageCollector.IsEnabled)
@@ -748,6 +1277,11 @@ public static class SchedulerManager
             s_currentScheduler.OnThreadExit(state, thread);
             UnregisterThread(thread);
             Serial.WriteString("[SCHED] ExitThread: OnThreadExit done\n");
+        }
+
+        if (cleanup != null)
+        {
+            FinishProcess(cleanup);
         }
     }
 
@@ -935,6 +1469,12 @@ public static class SchedulerManager
         ThrowIfCpuStateNotInitialized();
         ThrowIfSchedulerNotSet();
 
+        // The legacy non-interrupt path cannot transfer a live diagnostic root.
+        if (Volatile.Read(ref s_boundRoots) != 0)
+        {
+            return;
+        }
+
         var state = s_cpuStates[cpuId];
         state._lock.Acquire();
 
@@ -1007,7 +1547,25 @@ public static class SchedulerManager
     private static SchedulerThread? s_moveProbe;
     private static uint s_moveTarget;
 
-    internal static bool TryMoveDiagnosticWorker(uint target)
+    internal static bool TryMoveDiagnosticWorker(uint target) => TryMoveWorker(target, false);
+
+    internal static bool TryMoveRootOwner(uint target, ulong token)
+    {
+        if (!TryMoveWorker(target, true))
+        {
+            return false;
+        }
+
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            return GetCurrentCpuId() == target && s_roots[0].Owner != null &&
+                CurrentCpuState?.CurrentThread == s_roots[0].Owner && s_roots[0].Active &&
+                !s_roots[0].Failed && !s_roots[0].Transferring &&
+                s_roots[0].Native!.VerifyToken(target, token) == 1;
+        }
+    }
+
+    private static bool TryMoveWorker(uint target, bool withRoot)
     {
         if (!InternalCpu.InterruptsEnabled)
         {
@@ -1029,8 +1587,22 @@ public static class SchedulerManager
             SchedulerThread? current = s_cpuStates[source].CurrentThread;
             if (current is null || current.CpuId != source || current.IsIdle ||
                 current.State != SchedulerThreadState.Running ||
-                (current.Flags & (SchedulerThreadFlags.Managed | SchedulerThreadFlags.Pinned))
-                    != SchedulerThreadFlags.Managed)
+                (current.Flags & SchedulerThreadFlags.Managed) == 0)
+            {
+                return false;
+            }
+
+            // Only the explicit private-root test can transfer a pinned owner.
+            // Automatic balancing and the ordinary SMP probe stay excluded.
+            if (withRoot)
+            {
+                if (s_roots[0].Process != null || current != s_roots[0].Owner || !s_roots[0].Active || s_roots[0].Failed ||
+                    s_roots[0].Transferring || (current.Flags & SchedulerThreadFlags.Pinned) == 0)
+                {
+                    return false;
+                }
+            }
+            else if ((current.Flags & SchedulerThreadFlags.Pinned) != 0)
             {
                 return false;
             }
@@ -1066,10 +1638,24 @@ public static class SchedulerManager
 
         s_moveProbe = null;
         if (worker.StackPointer != 0 && s_moveTarget < s_cpuCount &&
-            (worker.Flags & SchedulerThreadFlags.Pinned) == 0 &&
             s_currentScheduler is Stride.StrideScheduler && GetTimestamp() < worker.WakeupTime)
         {
-            worker.CpuId = s_moveTarget;
+            if (worker == s_roots[0].Owner)
+            {
+                // A later source tick proves the stack switch completed.
+                // LeaveRoot has already verified restoration of the source CR3.
+                if (!s_roots[0].Active && !s_roots[0].Failed && !s_roots[0].Transferring &&
+                    (worker.Flags & SchedulerThreadFlags.Pinned) != 0)
+                {
+                    s_roots[0].Destination = s_moveTarget;
+                    s_roots[0].Transferring = true;
+                    worker.CpuId = s_moveTarget;
+                }
+            }
+            else if ((worker.Flags & SchedulerThreadFlags.Pinned) == 0)
+            {
+                worker.CpuId = s_moveTarget;
+            }
         }
         worker.WakeupTime = 0;
         ReadyThreadLocked(worker.CpuId, worker);
@@ -1362,6 +1948,7 @@ public static class SchedulerManager
                 }
             }
 
+            DispatchDiagnosticRoot(cpuId, prev, next);
             // Switch to next thread
             state.CurrentThread = next;
 

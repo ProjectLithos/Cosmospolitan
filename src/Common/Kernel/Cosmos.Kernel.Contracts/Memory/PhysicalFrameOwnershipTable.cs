@@ -21,7 +21,7 @@ public readonly struct PhysicalFrameReservation
 }
 
 /// <summary>
-/// A bounded, allocation-free-after-construction ownership ledger for frame
+/// A growable ownership ledger for frame
 /// ranges. Prevents two owners claiming overlapping physical memory within
 /// one shared ledger. Does NOT allocate/zero frames, protect RAM, pin pages,
 /// track DMA, or install PTEs. The real allocator must synchronise operations,
@@ -29,14 +29,14 @@ public readonly struct PhysicalFrameReservation
 /// </summary>
 public sealed class PhysicalFrameOwnershipTable
 {
-    private readonly PhysicalFrameReservation[] _reservations;
+    private PhysicalFrameReservation[] _reservations;
     private int _count;
     public int Count => _count;
     public int Capacity => _reservations.Length;
 
     public PhysicalFrameOwnershipTable(int capacity)
     {
-        if (capacity < 1 || capacity > 65536)
+        if (capacity < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(capacity));
         }
@@ -50,7 +50,7 @@ public sealed class PhysicalFrameOwnershipTable
             (physicalStart & (X64UserMemoryValidation.PageSize - 1UL)) != 0 ||
             (length & (X64UserMemoryValidation.PageSize - 1UL)) != 0 ||
             physicalAddressBits < 12 || physicalAddressBits > 52 ||
-            _count >= Capacity || length - 1UL > ulong.MaxValue - physicalStart)
+            length - 1UL > ulong.MaxValue - physicalStart)
         {
             return false;
         }
@@ -68,6 +68,19 @@ public sealed class PhysicalFrameOwnershipTable
                 return false;
             }
         }
+        // Capacity is a starting allocation. Grow only for valid additions.
+        // Callers must serialize writers and allow allocation on this path.
+        if (_count == Capacity)
+        {
+            int next = (int)Math.Min((long)Array.MaxLength, Capacity + Math.Max(1L, Capacity / 2L));
+            if (next <= Capacity)
+            {
+                return false;
+            }
+
+            Array.Resize(ref _reservations, next);
+        }
+
         _reservations[_count++] = new PhysicalFrameReservation(ownerId, physicalStart, length);
         return true;
     }

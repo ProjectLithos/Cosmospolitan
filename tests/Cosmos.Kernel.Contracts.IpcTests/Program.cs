@@ -61,16 +61,15 @@ internal static class Program
             Check(IpcFrameCodec.TryWrite(emptyFrame, 1, 0, ReadOnlySpan<byte>.Empty, out int emptyWritten) && emptyWritten == emptyFrame.Length, "empty payload encode");
             Check(IpcFrameCodec.TryRead(emptyFrame, out IpcFrameHeader emptyHeader) && emptyHeader.PayloadLength == 0, "empty payload decode");
 
-            byte[] maxPayload = new byte[IpcFrameCodec.MaxPayloadLength];
+            byte[] maxPayload = new byte[65537];
             maxPayload[0] = 0x33;
             maxPayload[^1] = 0x77;
             byte[] maxFrame = new byte[IpcFrameCodec.HeaderLength + maxPayload.Length];
-            Check(IpcFrameCodec.TryWrite(maxFrame, uint.MaxValue, ulong.MaxValue, maxPayload, out int maxWritten) && maxWritten == maxFrame.Length, "max payload encode");
-            Check(IpcFrameCodec.TryRead(maxFrame, out IpcFrameHeader maxHeader) && maxHeader.PayloadLength == IpcFrameCodec.MaxPayloadLength, "max payload decode");
-            Check(maxFrame[^1] == 0x77, "max payload last byte");
-            byte[] hugePayload = new byte[IpcFrameCodec.MaxPayloadLength + 1];
-            Check(!IpcFrameCodec.TryWrite(new byte[IpcFrameCodec.HeaderLength + hugePayload.Length], 1, 0, hugePayload, out _), "oversize writer rejected");
-            Check(!IpcFrameCodec.TryRead(new byte[IpcFrameCodec.HeaderLength + IpcFrameCodec.MaxPayloadLength + 1], out _), "oversize reader rejected");
+            Check(IpcFrameCodec.TryWrite(maxFrame, uint.MaxValue, ulong.MaxValue, maxPayload, out int maxWritten) && maxWritten == maxFrame.Length, "payload beyond former ceiling encode");
+            Check(IpcFrameCodec.TryRead(maxFrame, out IpcFrameHeader maxHeader) && maxHeader.PayloadLength == maxPayload.Length, "payload beyond former ceiling decode");
+            Check(maxFrame[^1] == 0x77, "payload beyond former ceiling last byte");
+            maxFrame[12] = maxFrame[13] = maxFrame[14] = maxFrame[15] = 255;
+            Check(!IpcFrameCodec.TryRead(maxFrame, out _), "forged length cannot overflow header arithmetic");
 
             bool constructorRejected = false;
             try { _ = new IpcFrameHeader(0, 0, 0); }

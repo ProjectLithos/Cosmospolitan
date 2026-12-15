@@ -25,6 +25,7 @@ internal static class MemoryCommands
 
     public static void Register(CommandShell shell)
     {
+        ProcessCommands.Register(shell);
         shell.Register(
             Category,
             new ShellCommand
@@ -76,6 +77,9 @@ internal static class MemoryCommands
         Terminal.InfoLine("Total Pages", totalPages.ToString());
         Terminal.InfoLine("Used Pages", usedPages.ToString());
         Terminal.InfoLine("Free Pages", freePages.ToString());
+
+        Terminal.InfoLine("Pages scrubbed since boot", MemoryDiagnostics.ScrubbedPages.ToString());
+        Terminal.InfoLine("Rejected page releases", MemoryDiagnostics.RejectedFrees.ToString());
 
         Console.WriteLine();
 

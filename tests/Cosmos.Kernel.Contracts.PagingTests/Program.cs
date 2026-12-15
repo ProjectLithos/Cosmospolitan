@@ -64,7 +64,9 @@ internal static class Program
             Check(map.TryAdd(0x3000, 0x2000, 0x30000, read, 48, true), "fill gap");
             Check(map.Covers(0x2FFF, 0x2001, read), "contiguous mappings");
             Check(!map.Covers(0x2FFF, 0x2001, write), "mixed permissions");
-            Check(!map.TryAdd(0x7000, 0x1000, 0x50000, read, 48, true), "capacity bound");
+            Check(map.TryAdd(0x7000, 0x1000, 0x50000, read, 48, true), "grow beyond initial mapping storage");
+            Check(map.Count == 4 && map.Capacity >= 4 && map.Covers(0x1000, 0x5000, read), "mapping growth preserves earlier entries");
+            Check(map.TryRemoveExact(0x7000, 0x1000), "remove new mapping");
             Check(!map.TryRemoveExact(0x3000, 0x1000), "partial unmap rejected");
             Check(map.TryRemoveExact(0x3000, 0x2000), "exact unmap");
             Check(!map.Covers(0x2FFF, 0x2001, read), "unmap invalidates coverage");
@@ -79,7 +81,9 @@ internal static class Program
             Check(!ledger.TryReserve(2, 0x4001, 0x1000, 48), "unaligned physical rejected");
             Check(!ledger.TryReserve(2, 0x4000, 0x1001, 48), "unaligned length rejected");
             Check(ledger.TryReserve(2, 0x4000, 0x1000, 48), "reserve second owner");
-            Check(!ledger.TryReserve(3, 0x9000, 0x1000, 48), "ledger capacity");
+            Check(ledger.TryReserve(3, 0x9000, 0x1000, 48), "grow beyond initial ledger storage");
+            Check(ledger.Count == 3 && ledger.Capacity >= 3 && ledger.IsOwnedBy(2, 0x4000, 0x1000), "ledger growth preserves owners");
+            Check(ledger.TryRelease(3, 0x9000, 0x1000), "release new reservation");
             Check(ledger.Count == 2, "ledger count");
             Check(ledger.IsOwnedBy(1, 0x2000, 0x1000), "contained frame owned");
             Check(!ledger.IsOwnedBy(2, 0x2000, 0x1000), "wrong owner rejected");

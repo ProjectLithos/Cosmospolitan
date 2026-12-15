@@ -135,6 +135,28 @@ internal static class TestCommands
         new("heapalloc", GroupRuntime, "Short-lived managed allocations retain data", HeapAllocation),
         new("boot", GroupKernel, "Boot timing reached the interactive shell", Boot),
         new("console", GroupKernel, "Kernel console has positive dimensions", ConsoleState),
+        new("ipc", GroupKernel, "Process messaging, replies, echo and teardown", ProcessIpcTest, extended: true),
+        new("procreg", GroupKernel, "Concurrent processes, event replies, PID and ownership checks", ProcessRegistryTest, extended: true),
+        new("proclife", GroupKernel, "Process IDs, shared pages and last-thread cleanup", ProcessLifetimeTest, extended: true),
+        new("ipiboot", GroupKernel, "Read kernel IPI startup and current readiness", InterruptBootTest, extended: true),
+        new("vmfull", GroupKernel, "Explicit only, full VM regression and soak", FullMemoryTest, extended: true),
+        new("vmall", GroupKernel, "Explicit only, all-CPU mapping replacement and retirement", AllTranslationTest, extended: true),
+        new("vmsoak", GroupKernel, "Explicit only, repeat all-CPU mapping and cleanup", TranslationSoak, extended: true),
+        new("vmshared", GroupKernel, "Explicit only, BSP/AP shared mapping and invalidation", SharedTranslationTest, extended: true),
+        new("vmpool", GroupKernel, "Explicit only, shared page pool and ownership", SharedPoolTest, extended: true),
+        new("vmcow", GroupKernel, "Explicit only, copy-on-write isolation and refusal", CopyOnWriteTest, extended: true),
+        new("vmcowsoak", GroupKernel, "Explicit only, repeat snapshot ownership and release", CopyOnWriteSoak, extended: true),
+        new("vmregions", GroupKernel, "Explicit only, concurrent private demand paging", RegionTest, extended: true),
+        new("demandalloc", GroupKernel, "Explicit only, allocate after a user fault and reclaim twice", DemandAllocationTest, extended: true),
+        new("demandpage", GroupKernel, "Explicit only, map and retry a first user write", DemandPageTest, extended: true),
+        new("faultlife", GroupKernel, "Explicit only, terminate faulting PIDs and verify reclamation", FaultLifeTest, extended: true),
+        new("ring3", GroupKernel, "Explicit only, x64 user return and write fault on every CPU", RingTransitionTest, extended: true),
+        new("vmmigrate", GroupKernel, "Carry a private page across all scheduler CPUs and back", RootMigrationTest, extended: true),
+        new("vmpair", GroupKernel, "Two overlapping workers with separate private roots", RootPairTest, extended: true),
+        new("vmsched", GroupKernel, "Private CR3 across scheduled sleep and resume", ScheduledRootTest, extended: true),
+        new("vmcr3", GroupKernel, "Switch private x64 roots and restore the original", RootSwitchTest, extended: true),
+        new("vmspace", GroupKernel, "Independent offline x64 page tables", AddressSpaceTest),
+        new("pageowner", GroupKernel, "Page ownership, clearing and reclamation", PageOwnership),
         new("memory", GroupKernel, "Physical page counts and page size are valid", MemoryStatistics),
         new("scheduler", GroupKernel, "Scheduler is initialized and running", SchedulerState),
         new("cpu-count", GroupKernel, "Scheduler reports at least one processor", CpuCount),
@@ -143,7 +165,7 @@ internal static class TestCommands
         new("smp-atomic", GroupKernel, "Concurrent AP atomic increments on one shared counter", SmpAtomic),
         new("smp-irq-discovery", GroupKernel, "Read APIC capability and per-CPU IDT/IF snapshots without enabling interrupts", SmpInterruptDiscovery),
         new("smp-softirq", GroupKernel, "AP-local software interrupt handler with hardware identity and IRETQ", SmpSoftwareInterrupt, extended: true),
-        new("smp-ipi", GroupKernel, "Opt-in targeted x2APIC interrupt delivery on native APs", SmpIpi, extended: true),
+        new("smp-ipi", GroupKernel, "Verify targeted kernel IPI delivery on secondary CPUs", SmpIpi, extended: true),
         new("smp-affinity", GroupKernel, "Target each native AP and verify work and CPU affinity", SmpAffinity, extended: true),
         new("smp-identities", GroupKernel, "Discovered CPUs have distinct APIC identities and online APs have started", SmpIdentities),
         new("smp-topology", GroupKernel, "Managed scheduler CPUs match discovered online CPUs", SmpTopology),
@@ -181,7 +203,27 @@ internal static class TestCommands
             {
                 Name = "test", Usage = "test <name|all>", Description = "Run one named kernel self-test",
                 MinArgs = 1, MaxArgs = 1,
-                Execute = static (context, args) => RunNamed(args[0]),
+                Execute = static (context, args) =>
+                {
+                    if (!context.IsAdministrator && (string.Equals(args[0], "ring3", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmfull", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmall", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmsoak", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmshared", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmpool", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmcow", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmcowsoak", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmregions", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "demandalloc", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "demandpage", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "faultlife", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        Terminal.Error("The Ring 3 probe requires the administrator console.");
+                        return;
+                    }
+
+                    RunNamed(args[0]);
+                },
             },
             new ShellCommand
             {
@@ -313,7 +355,7 @@ internal static class TestCommands
                 {
                     if (item.Name != title) { continue; }
                 }
-                else if ((group is not null && !string.Equals(item.Group, group, StringComparison.OrdinalIgnoreCase))
+                else if (item.Name == "ring3" || item.Name == "faultlife" || item.Name == "demandpage" || item.Name == "vmfull" || item.Name == "ipiboot" || item.Name == "vmall" || item.Name == "vmsoak" || item.Name == "vmshared" || item.Name == "vmpool" || item.Name == "vmcow" || item.Name == "vmcowsoak" || item.Name == "vmregions" || item.Name == "demandalloc" || (group is not null && !string.Equals(item.Group, group, StringComparison.OrdinalIgnoreCase))
                     || (!full && item.Extended))
                 {
                     continue;
@@ -584,6 +626,960 @@ internal static class TestCommands
     private static Result ConsoleState() => Result.Check(KernelConsole.IsInitialized
         && KernelConsole.Default.Cols > 0 && KernelConsole.Default.Rows > 0,
         "console initialized");
+
+    private static bool VerifyMembers(ulong pid, int expected)
+    {
+        int limit = MemoryDiagnostics.ProcessCapacity;
+        int threads = 0;
+        bool found = false;
+        for (int i = 0; i < limit; i++)
+        {
+            if (MemoryDiagnostics.ProcessSnapshot(i, out ulong current, out int members,
+                out ulong pages, out _, out bool stopping) && current == pid)
+            {
+                found = !stopping && members == expected && pages == (ulong)expected + 4;
+            }
+
+            if (MemoryDiagnostics.MemberSnapshot(pid, i, out _, out uint cpu, out _, out _, out _))
+            {
+                if (cpu >= SchedulerDiagnostics.CpuCount)
+                {
+                    return false;
+                }
+
+                threads++;
+            }
+        }
+
+        return found && threads == expected;
+    }
+
+    private static Result ProcessIpcTest()
+    {
+        ulong first = 0;
+        ulong second = 0;
+        try
+        {
+            uint status = MemoryDiagnostics.StartWorkers(1, out first);
+            if (status is 2 or 4 or 6)
+            {
+                return Result.Skip("worker setup unavailable, status " + status);
+            }
+
+            if (status != 1 || MemoryDiagnostics.StartWorkers(2, out second) != 1)
+            {
+                return Result.Fail("IPC process startup");
+            }
+
+            byte[] body = new byte[65537];
+            body[0] = 42;
+            body[^1] = 99;
+            byte[] small = new byte[] { 7 };
+            byte[] output = new byte[body.Length];
+            if (MemoryDiagnostics.IpcSend(first, second, body, out ulong request) != 1 || request == 0 ||
+                MemoryDiagnostics.IpcSend(first, second, small, out ulong next) != 1 || next <= request ||
+                MemoryDiagnostics.IpcCall(first, second, body, out ulong call) != 1 || call <= next ||
+                MemoryDiagnostics.IpcStats(second, out int count, out ulong bytes, out _, out _, out _) != 1 ||
+                count != 2 || bytes != (ulong)body.Length + 1)
+            {
+                return Result.Fail("queued bytes, IDs or direct echo");
+            }
+
+            if (MemoryDiagnostics.IpcRead(second, true, Span<byte>.Empty, out int size, out ulong peer,
+                out ulong id, out bool reply) != 1 || size != body.Length || peer != first || id != request || reply ||
+                MemoryDiagnostics.IpcRead(second, false, small, out size, out _, out _, out _) != 31 || size != body.Length ||
+                MemoryDiagnostics.IpcRead(second, false, output, out size, out peer, out id, out reply) != 1 ||
+                size != body.Length || peer != first || id != request || reply || !output.AsSpan().SequenceEqual(body))
+            {
+                return Result.Fail("peek, short buffer or binary message");
+            }
+
+            if (MemoryDiagnostics.IpcReply(second, small, out id) != 1 || id != request ||
+                MemoryDiagnostics.IpcReply(second, small, out _) != 32 ||
+                MemoryDiagnostics.IpcRead(first, false, output, out size, out peer, out id, out reply) != 1 ||
+                size != 1 || output[0] != 7 || peer != second || id != request || !reply ||
+                MemoryDiagnostics.IpcRead(second, false, output, out size, out peer, out id, out reply) != 1 ||
+                size != 1 || peer != first || id != next || reply || output[0] != 7)
+            {
+                return Result.Fail("one-shot reply, correlation or FIFO order");
+            }
+
+            if (MemoryDiagnostics.IpcStats(first, out count, out bytes, out ulong sent, out ulong received,
+                out ulong calls) != 1 || count != 0 || bytes != 0 || sent != 2 || received != 1 || calls != 1 ||
+                MemoryDiagnostics.IpcSend(second, second, small, out _) != 1 ||
+                MemoryDiagnostics.IpcClear(second, out int discarded) != 1 || discarded != 1 ||
+                MemoryDiagnostics.IpcReply(second, small, out _) != 32 ||
+                MemoryDiagnostics.IpcRead(second, true, Span<byte>.Empty, out _, out _, out _, out _) != 30)
+            {
+                return Result.Fail("IPC counters, loopback or clear");
+            }
+
+            if (MemoryDiagnostics.IpcSend(first, second, small, out _) != 1 ||
+                MemoryDiagnostics.StopWorkers(second) != 1 ||
+                MemoryDiagnostics.IpcSend(first, second, small, out _) != 22 ||
+                MemoryDiagnostics.PingWorkers(first) != 1 || MemoryDiagnostics.StopWorkers(first) != 1)
+            {
+                return Result.Fail("pending shutdown, expired target or surviving sender");
+            }
+
+            first = second = 0;
+            return Result.Pass("binary FIFO, short read, reply IDs, echo, counters, clear and shutdown");
+        }
+        finally
+        {
+            if (first != 0)
+            {
+                MemoryDiagnostics.StopWorkers(first);
+            }
+
+            if (second != 0)
+            {
+                MemoryDiagnostics.StopWorkers(second);
+            }
+        }
+    }
+
+    private static Result ProcessRegistryTest()
+    {
+        if (MemoryDiagnostics.StartWorkers(0, out _) == 1 || MemoryDiagnostics.StopWorkers(0) == 1)
+        {
+            return Result.Fail("invalid worker count or PID accepted");
+        }
+
+        ulong first = 0;
+        ulong second = 0;
+        try
+        {
+            uint status = MemoryDiagnostics.StartWorkers(3, out first);
+            if (status is 2 or 4 or 6)
+            {
+                return Result.Skip("worker setup unavailable, status " + status);
+            }
+
+            if (status != 1)
+            {
+                return Result.Fail("first process startup status " + status);
+            }
+
+            status = MemoryDiagnostics.StartWorkers(2, out second);
+            if (status != 1 || second <= first || !VerifyMembers(first, 3) || !VerifyMembers(second, 2))
+            {
+                return Result.Fail("two-process accounting or startup status " + status);
+            }
+
+            if (MemoryDiagnostics.PingWorkers(first) != 1 || MemoryDiagnostics.PingWorkers(second) != 1 ||
+                MemoryDiagnostics.StopWorkers(first) != 1 || MemoryDiagnostics.PingWorkers(first) != 22 ||
+                MemoryDiagnostics.StopWorkers(first) != 22)
+            {
+                return Result.Fail("worker replies, shutdown or expired PID");
+            }
+
+            first = 0;
+            if (!VerifyMembers(second, 2) || MemoryDiagnostics.PingWorkers(second) != 1 ||
+                MemoryDiagnostics.StopWorkers(second) != 1 || MemoryDiagnostics.PingWorkers(second) != 22)
+            {
+                return Result.Fail("surviving process or final cleanup");
+            }
+
+            second = 0;
+            return Result.Pass("five workers, two PIDs, independent shutdown and stale PID rejection");
+        }
+        finally
+        {
+            if (first != 0)
+            {
+                MemoryDiagnostics.StopWorkers(first);
+            }
+
+            if (second != 0)
+            {
+                MemoryDiagnostics.StopWorkers(second);
+            }
+        }
+    }
+
+    private static Result ProcessLifetimeTest()
+    {
+        uint status = MemoryDiagnostics.TestProcessLifetime();
+        return status switch
+        {
+            1 => Result.Pass("two distinct PIDs, shared mapping survived writer exit, final pages reclaimed"),
+            2 => Result.Skip("requires four-level x64 paging without PCID"),
+            4 => Result.Skip("scratch slot occupied"),
+            6 => Result.Skip("requires two free root slots and managed Stride workers"),
+            7 => Result.Fail("worker did not resume"),
+            8 => Result.Fail("owner mismatch during detach"),
+            10 => Result.Fail("process workers did not rendezvous"),
+            11 => Result.Fail("process worker timeout"),
+            13 => Result.Fail("process rejected attachment"),
+            14 => Result.Fail("process ID allocation or uniqueness"),
+            15 => Result.Fail("last-thread cleanup or account closure"),
+            16 => Result.Fail("shared token or premature page release"),
+            17 => Result.Fail("reader lost its mapping after writer exit"),
+            _ => Result.Fail("process lifetime diagnostic status " + status),
+        };
+    }
+
+    private static Result InterruptBootTest() => CheckInterruptState(true);
+
+    private static Result CheckInterruptState(bool requireBoot)
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        if (count == 0 || count != SmpHardwareDiagnostics.DiscoveredCount ||
+            count != SmpHardwareDiagnostics.OnlineCount)
+        {
+            return Result.Fail("scheduler and hardware topology disagree");
+        }
+
+        if (count == 1)
+        {
+            return Result.Skip("single CPU, no remote interrupt target");
+        }
+
+        uint verified = 0;
+        uint available = 0;
+        for (uint cpu = 1; cpu < count; cpu++)
+        {
+            uint status = MemoryDiagnostics.InterruptBootStatus(cpu, out uint backend, out bool ready);
+            string mode = backend == 1 ? "x2APIC" : backend == 2 ? "xAPIC" : "unavailable";
+            string detail = status switch
+            {
+                1 => "delivered",
+                2 => "boot check incomplete",
+                3 => "no supported controller",
+                4 => "untracked APIC identity",
+                5 => "local gate or controller check failed",
+                6 => "send rejected",
+                7 => "delivery unconfirmed",
+                _ => "no startup record",
+            };
+            if (requireBoot || !ready || status != 1)
+            {
+                WriteLine("[IPIBOOT] CPU " + cpu + " " + mode + " boot=" + detail + " ready=" + ready);
+            }
+
+            if (status == 1)
+            {
+                verified++;
+            }
+
+            if (ready && backend != 0)
+            {
+                available++;
+            }
+        }
+
+        string summary = "boot deliveries " + verified + "/" + (count - 1)
+            + " ready now " + available + "/" + (count - 1);
+        return Result.Check(available == count - 1 && (!requireBoot || verified == count - 1), summary);
+    }
+
+    private static Result FullMemoryTest()
+    {
+        string[] names =
+        [
+            "ipiboot", "pageowner", "vmspace", "vmcr3", "vmsched", "vmpair", "vmmigrate",
+            "ring3", "faultlife", "demandpage", "demandalloc", "vmpool", "vmregions", "vmcow",
+            "vmshared", "vmall", "vmsoak", "pageowner", "ipiboot"
+        ];
+        int completed = 0;
+        foreach (string name in names)
+        {
+            Case? selected = null;
+            foreach (Case candidate in s_cases)
+            {
+                if (candidate.Name == name)
+                {
+                    selected = candidate;
+                    break;
+                }
+            }
+
+            if (selected == null)
+            {
+                return Result.Fail("missing test " + name);
+            }
+
+            WriteLine("[VMFULL] step " + (completed + 1) + "/" + names.Length + " " + name);
+            Result current = ExecuteCase(selected);
+            if (current.State != Status.Pass)
+            {
+                string reason = "stopped at " + name + " after " + completed + " passes, " + current.Detail;
+                return current.State == Status.Skip ? Result.Skip(reason) : Result.Fail(reason);
+            }
+
+            completed++;
+        }
+
+        return Result.Pass("all " + completed + " memory and interrupt checks passed");
+    }
+
+    private static Result AllTranslationTest() => RunTranslationCycles(1, 8);
+
+    private static Result TranslationSoak() => RunTranslationCycles(16, 32);
+
+    private static Result RunTranslationCycles(int cycles, uint rounds)
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        if (count == 0 || count != SmpHardwareDiagnostics.DiscoveredCount ||
+            count != SmpHardwareDiagnostics.OnlineCount)
+        {
+            return Result.Fail("scheduler, discovery and online counts must agree");
+        }
+
+        if (count == 1)
+        {
+            return Result.Skip("all-CPU invalidation requires a secondary processor");
+        }
+
+        Result interrupts = CheckInterruptState(false);
+        if (interrupts.State != Status.Pass)
+        {
+            return interrupts;
+        }
+
+        for (int cycle = 1; cycle <= cycles; cycle++)
+        {
+            uint status = 9;
+            Thread worker = new(() =>
+            {
+                try
+                {
+                    status = MemoryDiagnostics.TestAllTranslations(rounds);
+                }
+                catch (Exception)
+                {
+                    status = 9;
+                }
+            });
+            worker.Start();
+            if (!worker.Join(30000))
+            {
+                return Result.Fail("all-CPU worker timeout in cycle " + cycle);
+            }
+
+            WriteLine("[VMALL] cycle " + cycle + "/" + cycles + " CPUs " + count
+                + " rounds " + rounds + " status " + status);
+            if (status != 1)
+            {
+                return status switch
+                {
+                    50 => Result.Fail("account still owns pages after close"),
+                    76 => Result.Fail("eight-page allocation unavailable"),
+                    93 => Result.Fail("worker could not reach bootstrap processor"),
+                    94 => Result.Fail("CPU topology or IPI readiness changed after setup"),
+                    95 => Result.Fail("unsupported root or occupied mapping"),
+                    99 => Result.Fail("CPU exit unconfirmed, eight pages retained, reboot guest"),
+                    100 => Result.Fail("mapping test busy or quarantined"),
+                    103 => Result.Fail("bootstrap processor read stale data"),
+                    104 => Result.Fail("mapping or guard remained present"),
+                    105 => Result.Fail("retired frame clearing failed"),
+                    106 => Result.Fail("retired frame contents or guard changed"),
+                    >= 5000 => Result.Fail("unmap acknowledgement failed at discovery index " + (status - 5000)),
+                    >= 4000 => Result.Fail("exit failed at discovery index " + (status - 4000)),
+                    >= 3000 => Result.Fail("replacement failed at discovery index " + (status - 3000)),
+                    >= 2000 => Result.Fail("arrival failed at discovery index " + (status - 2000)),
+                    _ => Result.Fail("all-CPU status " + status),
+                };
+            }
+
+            if (cycle < cycles)
+            {
+                Thread.Sleep(10);
+            }
+        }
+
+        return Result.Pass("verified " + (2UL * rounds * (uint)cycles)
+            + " page replacements, " + (2UL * ((rounds + 1) / 2) * (uint)cycles)
+            + " intermediate page removals across " + count + " CPUs and " + cycles + " account closures");
+    }
+
+    private static Result SharedTranslationTest()
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        if (count == 0 || count != SmpHardwareDiagnostics.DiscoveredCount)
+        {
+            return Result.Fail("scheduler and hardware CPU counts must agree");
+        }
+
+        if (count == 1)
+        {
+            return Result.Skip("shared translation needs two CPUs");
+        }
+
+        Result interrupts = CheckInterruptState(false);
+        if (interrupts.State != Status.Pass)
+        {
+            return interrupts;
+        }
+
+        for (uint target = 1; target < count; target++)
+        {
+            uint requested = target;
+            uint status = 9;
+            Thread worker = new(() =>
+            {
+                try
+                {
+                    status = MemoryDiagnostics.TestSharedTranslation(requested);
+                }
+                catch (Exception)
+                {
+                    status = 9;
+                }
+            });
+            worker.Start();
+            if (!worker.Join(15000))
+            {
+                return Result.Fail("shared translation timeout on CPU " + requested);
+            }
+
+            WriteLine("[VMSHARED] BSP 0 target " + requested + " status " + status);
+            if (status != 1)
+            {
+                return status switch
+                {
+                    93 => Result.Fail("worker could not reach BSP"),
+                    94 => Result.Fail("target CPU unavailable after interrupt setup"),
+                    95 => Result.Fail("incompatible root or occupied test address"),
+                    96 => Result.Fail("IPI send or rendezvous timeout"),
+                    97 => Result.Fail("BSP translation or handshake failed"),
+                    98 => Result.Fail("AP root, readback or rendezvous failed"),
+                    99 => Result.Fail("unconfirmed AP exit, pages retained, reboot guest"),
+                    100 => Result.Fail("shared test busy or quarantined"),
+                    _ => Result.Fail("shared translation status " + status),
+                };
+            }
+        }
+
+        return Result.Pass("shared page replacement verified between BSP and all " + (count - 1) + " APs");
+    }
+
+    private static Result SharedPoolTest()
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        uint status = MemoryDiagnostics.TestSharedPool(count, out uint observed);
+        WriteLine("[VMPOOL] verified CPUs " + observed + "/" + count + " status " + status);
+        if (status != 1)
+        {
+            return status >= 1000 && status < 1256
+                ? Result.Fail("pool migration did not reach CPU " + (status - 1000))
+                : Result.Fail("shared frame pool status " + status);
+        }
+
+        if (count == 1)
+        {
+            return Result.Skip("pool checks passed on one CPU, SMP untested");
+        }
+
+        return observed == count
+            ? Result.Pass("shared table, unique frames, exhaustion and cleanup")
+            : Result.Fail("incomplete scheduler CPU coverage");
+    }
+
+    private static Result CopyOnWriteTest() => SnapshotCycles(1);
+
+    private static Result CopyOnWriteSoak() => SnapshotCycles(8);
+
+    private static Result SnapshotCycles(int cycles)
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        if (count == 0 || count > 64 || count != SmpHardwareDiagnostics.DiscoveredCount ||
+            count != SmpHardwareDiagnostics.OnlineCount)
+        {
+            return Result.Fail("copy-on-write requires a consistent scheduler topology");
+        }
+
+        uint pairs = (count + 1) / 2;
+        for (int cycle = 0; cycle < cycles; cycle++)
+        {
+            for (uint pair = 0; pair < pairs; pair++)
+            {
+                uint first = (pair * 2 + (uint)cycle) % count;
+                uint second = (first + 1) % count;
+                uint status = MemoryDiagnostics.TestCopyOnWrite(first, second, out ulong left, out ulong right);
+                WriteLine("[VMCOW] cycle " + (cycle + 1) + "/" + cycles + " CPUs " + first
+                    + "/" + second + " writer PIDs " + left + "/" + right + " status " + status);
+                if (status != 1)
+                {
+                    return status switch
+                    {
+                        81 => Result.Fail("copy-on-write requires NX"),
+                        92 => Result.Fail("migration to requested CPU failed"),
+                        126 => Result.Fail("guard or read-only alias changed"),
+                        127 => Result.Fail("private write, copy or page flags incorrect"),
+                        128 => Result.Fail("unexpected handling of refused write"),
+                        129 => Result.Fail("shared snapshot changed"),
+                        130 => Result.Fail("private copy differs from expected contents"),
+                        131 => Result.Fail("private page clearing failed"),
+                        132 => Result.Fail("snapshot writers did not rendezvous"),
+                        133 => Result.Fail("snapshot worker timed out"),
+                        134 => Result.Fail("unexpected CPU or missing PID"),
+                        135 => Result.Fail("snapshot PID reused"),
+                        136 => Result.Fail("incorrect source ownership"),
+                        137 => Result.Fail("source release or double release failed"),
+                        138 => Result.Fail("snapshot account did not close"),
+                        _ => Result.Fail("copy-on-write status " + status),
+                    };
+                }
+            }
+        }
+
+        uint snapshots = pairs * (uint)cycles;
+        return Result.Pass(snapshots + " snapshots, " + (2 * snapshots) + " private copies, "
+            + (2 * snapshots) + " protected refusals across " + count + " CPUs");
+    }
+
+    private static Result RegionTest()
+    {
+        uint online = SchedulerDiagnostics.CpuCount;
+        if (online == 0 || online > 256)
+        {
+            return Result.Fail("unsupported scheduler CPU count " + online);
+        }
+
+        int count = (int)online;
+        Thread[] workers = new Thread[count];
+        uint[] results = new uint[count];
+        uint[] cpus = new uint[count];
+        ulong[] ids = new ulong[count];
+        bool[] seen = new bool[count];
+        int ready = 0;
+        int start = 0;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int slot = i;
+                workers[i] = new Thread(() =>
+                {
+                    try
+                    {
+                        Interlocked.Increment(ref ready);
+                        while (Volatile.Read(ref start) == 0)
+                        {
+                            Thread.Sleep(1);
+                        }
+
+                        if (Volatile.Read(ref start) == 1)
+                        {
+                            results[slot] = MemoryDiagnostics.TestRegions(out ids[slot], out _, out cpus[slot]);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        results[slot] = 9;
+                    }
+                });
+                workers[i].Start();
+            }
+
+            for (int wait = 0; wait < 500 && Volatile.Read(ref ready) != count; wait++)
+            {
+                Thread.Sleep(10);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref start, Volatile.Read(ref ready) == count ? 1 : -1);
+        }
+
+        int covered = 0;
+        bool valid = true;
+        for (int i = 0; i < count; i++)
+        {
+            if (!workers[i].Join(10000))
+            {
+                return Result.Fail("region worker timeout");
+            }
+
+            WriteLine("[VM] PID " + ids[i] + " CPU " + cpus[i] + " status " + results[i]);
+            if (results[i] != 1 || ids[i] == 0 || cpus[i] >= online)
+            {
+                valid = false;
+            }
+            else if (!seen[cpus[i]])
+            {
+                seen[cpus[i]] = true;
+                covered++;
+            }
+        }
+
+        if (!valid)
+        {
+            return Result.Fail("region worker failed, see PID and status above");
+        }
+
+        for (uint target = 0; target < online; target++)
+        {
+            if (seen[target])
+            {
+                continue;
+            }
+
+            uint requested = target;
+            uint actual = uint.MaxValue;
+            ulong pid = 0;
+            uint status = 9;
+            Thread sweep = new(() =>
+            {
+                try
+                {
+                    status = MemoryDiagnostics.TestRegionOnCpu(requested, out pid, out actual);
+                }
+                catch (Exception)
+                {
+                    status = 9;
+                }
+            });
+            sweep.Start();
+            if (!sweep.Join(10000))
+            {
+                return Result.Fail("region migration timeout for CPU " + requested);
+            }
+
+            WriteLine("[VM] target " + requested + " PID " + pid + " CPU " + actual + " status " + status);
+            if (status != 1 || pid == 0 || actual != requested)
+            {
+                return Result.Fail("region target CPU " + requested + " actual " + actual + " status " + status);
+            }
+
+            seen[actual] = true;
+            covered++;
+        }
+
+        return covered == count
+            ? Result.Pass("private pager and teardown verified on " + covered + " CPUs")
+            : Result.Fail("successful CPU coverage " + covered + "/" + count);
+    }
+
+    private static Result DemandAllocationTest() => RunDemandTest(true);
+
+    private static Result DemandPageTest() => RunDemandTest(false);
+
+    private static Result RunDemandTest(bool allocate)
+    {
+        uint status = 9;
+        ulong pid = 0;
+        ulong pages = 0;
+        Thread worker = new(() =>
+        {
+            try
+            {
+                status = allocate
+                    ? MemoryDiagnostics.TestDemandAllocation(out pid, out pages)
+                    : MemoryDiagnostics.TestDemandPage(out pid, out pages);
+            }
+            catch (Exception)
+            {
+                status = 9;
+            }
+        });
+        worker.Start();
+        if (!worker.Join(10000))
+        {
+            return Result.Fail("first-write worker timed out");
+        }
+
+        WriteLine("[DEMAND] PID " + pid + " pages before exit " + pages + " status " + status);
+        return status switch
+        {
+            1 when pid != 0 && pages != 0 && MemoryDiagnostics.PingWorkers(pid) == 22 =>
+                Result.Pass(allocate
+                    ? "two post-fault allocations, stores, unmaps and releases, PID retired"
+                    : "first write retried, zero fill and guard verified, PID retired"),
+            73 => Result.Fail("invalid backing frame"),
+            75 => Result.Fail("missing-page trap or baseline accounting"),
+            76 => Result.Fail("physical page unavailable"),
+            77 => Result.Fail("page ownership or CPU changed"),
+            78 => Result.Fail("retry did not complete"),
+            79 => Result.Fail("store, release or double-release check"),
+            67 => Result.Fail("page was already mapped"),
+            68 => Result.Fail("reserved frame was not clear"),
+            69 => Result.Fail("mapping, dirty bit, guard or retried write mismatch"),
+            70 => Result.Fail("unexpected data outside the written byte"),
+            _ => Result.Fail("demand page status " + status),
+        };
+    }
+
+    private static Result FaultLifeTest()
+    {
+        uint setup = MemoryDiagnostics.StartWorkers(1, out ulong peer);
+        if (setup != 1)
+        {
+            return Result.Fail("peer startup status " + setup);
+        }
+
+        try
+        {
+            byte[] marker = new byte[] { 19, 115, 7 };
+            if (MemoryDiagnostics.IpcSend(peer, peer, marker, out ulong id) != 1)
+            {
+                return Result.Fail("peer mailbox setup");
+            }
+
+            ulong previous = 0;
+            foreach (bool guard in new bool[] { false, true })
+            {
+                uint status = 9;
+                ulong pid = 0;
+                ulong pages = 0;
+                Thread owner = new(() =>
+                {
+                    try
+                    {
+                        status = MemoryDiagnostics.TestFaultOwner(guard, out pid, out pages);
+                    }
+                    catch (Exception)
+                    {
+                        status = 9;
+                    }
+                });
+                owner.Start();
+                if (!owner.Join(10000))
+                {
+                    return Result.Fail("fault owner timed out");
+                }
+
+                string phase = guard ? "stack guard" : "read-only code";
+                WriteLine("[FAULT] " + phase + " PID " + pid + " pages before exit " + pages + " status " + status);
+                if (status != 1 || pid <= previous || pid == peer || pages == 0)
+                {
+                    return Result.Fail(phase + " owner status " + status);
+                }
+
+                if (MemoryDiagnostics.PingWorkers(pid) != 22 || MemoryDiagnostics.PingWorkers(peer) != 1 ||
+                    MemoryDiagnostics.IpcSend(peer, pid, marker, out _) != 22)
+                {
+                    return Result.Fail("stale PID or surviving peer after " + phase);
+                }
+
+                previous = pid;
+            }
+
+            byte[] output = new byte[marker.Length];
+            if (MemoryDiagnostics.IpcRead(peer, false, output, out int length, out ulong sender,
+                out ulong received, out bool reply) != 1 || length != marker.Length ||
+                !output.AsSpan().SequenceEqual(marker) || sender != peer || received != id || reply)
+            {
+                return Result.Fail("peer message changed during fault recovery");
+            }
+
+            if (MemoryDiagnostics.StopWorkers(peer) != 1)
+            {
+                return Result.Fail("peer shutdown");
+            }
+
+            peer = 0;
+            return Result.Pass("two fault owners reclaimed, retired PIDs rejected, peer message intact");
+        }
+        finally
+        {
+            if (peer != 0)
+            {
+                MemoryDiagnostics.StopWorkers(peer);
+            }
+        }
+    }
+
+    private static Result RingTransitionTest()
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        uint status = 9;
+        uint cpu = uint.MaxValue;
+        uint passed = 0;
+        uint detach = 0;
+        Thread worker = new(() =>
+        {
+            try
+            {
+                status = MemoryDiagnostics.StartWorkers(1, out ulong peer);
+                if (status != 1)
+                {
+                    return;
+                }
+
+                try
+                {
+                    status = MemoryDiagnostics.PingWorkers(peer) == 1
+                        ? MemoryDiagnostics.TestRingTransition(out cpu, out passed, out detach)
+                        : 51u;
+                    if (status == 1 && MemoryDiagnostics.PingWorkers(peer) != 1)
+                    {
+                        status = 52;
+                    }
+                }
+                finally
+                {
+                    if (MemoryDiagnostics.StopWorkers(peer) != 1 && status == 1)
+                    {
+                        status = 53;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                status = 9;
+            }
+        });
+        worker.Start();
+        if (!worker.Join(20000 + (int)count * 1000))
+        {
+            return Result.Fail("Ring 3 diagnostic worker timed out");
+        }
+
+        string last = cpu == uint.MaxValue ? "none" : cpu.ToString();
+        WriteLine("[RING3] CPU " + last + "  passed " + passed + "/" + count
+            + "  status " + status + "  detach " + detach);
+        if (status == 1 && (passed != count || detach != 1 || count == 0))
+        {
+            return Result.Fail("incomplete CPU coverage or detach");
+        }
+
+        return status switch
+        {
+            1 => Result.Pass("user return, write fault and second return on " + count + " CPUs, peer responded"),
+            0 => Result.Fail("unable to allocate test pages"),
+            2 or 4 or 6 => Result.Skip("diagnostic root unavailable, status " + status),
+            5 => Result.Fail("private root dispatch or restore failed"),
+            7 => Result.Fail("no scheduler resume before detach"),
+            8 => Result.Fail("unable to detach private root"),
+            12 => Result.Fail("scheduler migration failed"),
+            41 => Result.Fail("unsupported control registers or unexpected CPU"),
+            42 => Result.Fail("missing supervisor scratch root"),
+            43 or 44 => Result.Fail("invalid GDT, IDT or TSS, status " + status),
+            54 => Result.Fail("bootstrap task register setup failed"),
+            55 => Result.Fail("task register selector outside GDT"),
+            56 => Result.Fail("unexpected task descriptor type or size"),
+            57 => Result.Fail("invalid task state address"),
+            58 => Result.Fail("private GDT or I/O bitmap validation failed"),
+            59 => Result.Fail("user return frame setup failed"),
+            45 => Result.Fail("first user return frame"),
+            46 => Result.Fail("expected user write protection fault"),
+            47 => Result.Fail("post-fault user return frame"),
+            48 => Result.Fail("root or descriptor table restoration"),
+            49 => Result.Fail("code or stack marker"),
+            50 => Result.Fail("test page reclamation"),
+            51 => Result.Fail("peer unavailable before transition"),
+            52 => Result.Fail("peer unavailable after fault"),
+            53 => Result.Fail("peer shutdown"),
+            _ => Result.Fail("Ring 3 worker status " + status),
+        };
+    }
+
+    private static Result RootMigrationTest()
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        if (count < 2)
+        {
+            return Result.Skip("requires at least two scheduler CPUs");
+        }
+
+        uint status = 9;
+        Thread worker = new(() =>
+        {
+            try
+            {
+                status = MemoryDiagnostics.TestRootMigration();
+            }
+            catch (Exception)
+            {
+                status = 9;
+            }
+        });
+        worker.Start();
+        if (!worker.Join(5000 + (int)count * 1000))
+        {
+            return Result.Fail("private root migration timed out");
+        }
+
+        return status switch
+        {
+            1 => Result.Pass("private page verified on " + count + " CPUs including return to origin"),
+            2 => Result.Skip("requires four-level x64 paging without PCID"),
+            4 => Result.Skip("scratch slot occupied"),
+            6 => Result.Skip("requires a free diagnostic slot and a managed Stride worker"),
+            5 => Result.Fail("root activation or restoration failed"),
+            7 => Result.Fail("no verified resume"),
+            8 => Result.Fail("owner mismatch on detach, frames retained"),
+            12 => Result.Fail("CPU transfer, owner or private page token mismatch"),
+            _ => Result.Fail("root migration status " + status),
+        };
+    }
+
+    private static Result RootPairTest()
+    {
+        uint status = MemoryDiagnostics.TestRootPair();
+        return status switch
+        {
+            1 => Result.Pass("two overlapping owners resumed with distinct markers and detached"),
+            2 => Result.Skip("requires four-level x64 paging without PCID"),
+            4 => Result.Skip("scratch slot occupied"),
+            6 => Result.Skip("requires two available diagnostic slots and managed Stride workers"),
+            7 => Result.Fail("one worker did not switch away and resume"),
+            8 => Result.Fail("owner mismatch on detach, frames retained"),
+            10 => Result.Fail("workers did not rendezvous while bound"),
+            11 => Result.Fail("worker join timeout"),
+            _ => Result.Fail("paired root diagnostic status " + status),
+        };
+    }
+
+    private static Result ScheduledRootTest()
+    {
+        uint status = 9;
+        Thread worker = new(() =>
+        {
+            try
+            {
+                status = MemoryDiagnostics.TestScheduledRoot();
+            }
+            catch (Exception)
+            {
+                status = 9;
+            }
+        });
+        worker.Start();
+        if (!worker.Join(5000))
+        {
+            return Result.Fail("scheduled root worker timed out");
+        }
+
+        return status switch
+        {
+            1 => Result.Pass("private CR3 restored on dispatch and kernel CR3 restored on detach"),
+            2 => Result.Skip("requires four-level x64 paging without PCID"),
+            4 => Result.Skip("scratch slot occupied"),
+            6 => Result.Skip("requires an unpinned managed Stride worker and a free diagnostic slot"),
+            7 => Result.Fail("no actual switch away and resume observed"),
+            8 => Result.Fail("owner mismatch on detach, frames retained"),
+            _ => Result.Fail("scheduled root diagnostic status " + status),
+        };
+    }
+
+    private static Result RootSwitchTest()
+    {
+        uint status = MemoryDiagnostics.TestRootSwitch();
+        return status switch
+        {
+            0 => Result.Fail("unable to allocate private roots"),
+            1 => Result.Pass("CR3 A-B-A markers matched and original root restored"),
+            2 => Result.Skip("requires four-level x64 paging without PCID and a valid direct map"),
+            3 => Result.Fail("private frame or page-table validation failed"),
+            4 => Result.Skip("scratch PML4 slot already occupied"),
+            5 => Result.Fail("CR3 marker mismatch after restoration"),
+            _ => Result.Fail("unexpected root-switch status " + status),
+        };
+    }
+
+    private static Result AddressSpaceTest()
+    {
+        return Result.Check(MemoryDiagnostics.TestAddressSpaces(), "Offline x64 mapping, permissions and reclamation");
+    }
+
+    private static Result PageOwnership()
+    {
+        return Result.Check(MemoryDiagnostics.TestPageOwnership(), "Page ownership, clearing and reclamation");
+    }
 
     private static Result MemoryStatistics()
     {

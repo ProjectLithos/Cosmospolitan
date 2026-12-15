@@ -25,6 +25,9 @@ public sealed unsafe class SchedulerThread : SchedulerExtensible
     {
     }
 
+    // Zero for ordinary kernel threads. Set and cleared under the scheduler gate.
+    internal int AddressSlotPlusOne { get; set; }
+
     // ===== Identity =====
 
     /// <summary>
@@ -148,7 +151,7 @@ public sealed unsafe class SchedulerThread : SchedulerExtensible
     public const nuint DefaultStackSize = 256 * 1024;
 
     /// <summary>
-    /// Maximum number of threads tracked by the global thread registry.
+    /// Legacy public constant retained for API compatibility. Runtime registries now grow on demand.
     /// </summary>
     public const int MaxThreadCount = 256;
 

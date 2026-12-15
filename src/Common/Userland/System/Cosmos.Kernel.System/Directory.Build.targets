@@ -4,6 +4,6 @@
        RegisterCosmosSmpPublicApi.ps1 is a historical migration tool. -->
   <Import Project="..\..\..\..\..\Directory.Build.targets" />
   <ItemGroup>
-    <AdditionalFiles Include="PublicAPI.Unshipped.Smp160.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.*.txt" />
   </ItemGroup>
 </Project>

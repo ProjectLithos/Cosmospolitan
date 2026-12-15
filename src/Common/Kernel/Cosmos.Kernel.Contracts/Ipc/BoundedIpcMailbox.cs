@@ -5,104 +5,134 @@ namespace Cosmos.Kernel.Contracts.Ipc;
 /// <summary>Distinguishes a full queue from an invalid or oversized frame.</summary>
 public enum IpcEnqueueStatus
 {
+    /// <summary>The queue owns a copy.</summary>
     Accepted,
+    /// <summary>The slot array cannot grow further.</summary>
     Full,
+    /// <summary>The sender or frame is invalid.</summary>
     InvalidFrame,
 }
 
 /// <summary>
-/// An owned in-memory FIFO for future service-host IPC. Every message is
-/// copied into its own preallocated slot, preventing a sender from modifying
-/// queued bytes. Sender IDs are metadata supplied by a TRUSTED future kernel
-/// dispatcher, not authenticated by this class. This class is not thread-safe,
-/// does not connect processes, and provides no security boundary by itself.
+/// Growable, single-owner FIFO. The legacy type name is kept for existing callers.
+/// Callers serialize access and supply the trusted sender identity. Only used
+/// slots own payload buffers. A failed read leaves the head in place.
 /// </summary>
 public sealed class BoundedIpcMailbox
 {
-    private readonly byte[][] _slots;
-    private readonly int[] _lengths;
-    private readonly ulong[] _senders;
+    private struct Item
+    {
+        internal byte[]? Frame { get; set; }
+        internal ulong Sender { get; set; }
+    }
+
+    private Item[] _slots;
     private int _head;
     private int _count;
 
+    /// <summary>Current allocated slot count.</summary>
     public int Capacity => _slots.Length;
+
+    /// <summary>Pending frames.</summary>
     public int Count => _count;
 
-    /// <summary>
-    /// Preallocate each bounded message slot. The owning service must enforce
-    /// a memory budget before creating mailboxes.
-    /// </summary>
+    /// <summary>Bytes of queued payload, excluding headers.</summary>
+    public ulong PayloadBytes { get; private set; }
+
+    /// <summary>Initial metadata storage. Frames are allocated on demand.</summary>
     public BoundedIpcMailbox(int capacity)
     {
-        if (capacity < 1 || capacity > 64)
+        if (capacity < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(capacity));
         }
-        _slots = new byte[capacity][];
-        _lengths = new int[capacity];
-        _senders = new ulong[capacity];
-        for (int i = 0; i < capacity; i++)
-        {
-            _slots[i] = new byte[IpcFrameCodec.HeaderLength + IpcFrameCodec.MaxPayloadLength];
-        }
+
+        _slots = new Item[capacity];
     }
 
-    /// <summary>
-    /// Validate a complete frame before copying it into the mailbox. The
-    /// authenticatedSenderId argument MUST be provided by a trusted caller.
-    /// </summary>
+    private int Index(int offset) => (int)(((long)_head + offset) % Capacity);
+
+    /// <summary>Copy one valid frame and preserve FIFO order across growth.</summary>
     public IpcEnqueueStatus TryEnqueue(ulong authenticatedSenderId, ReadOnlySpan<byte> frame)
     {
-        if (!IpcFrameCodec.TryRead(frame, out _))
+        if (authenticatedSenderId == 0 || !IpcFrameCodec.TryRead(frame, out IpcFrameHeader header))
         {
             return IpcEnqueueStatus.InvalidFrame;
         }
+
         if (_count == Capacity)
         {
-            return IpcEnqueueStatus.Full;
+            int size = (int)Math.Min((long)Array.MaxLength, Capacity + Math.Max(1L, Capacity / 2L));
+            if (size <= Capacity)
+            {
+                return IpcEnqueueStatus.Full;
+            }
+
+            Item[] larger = new Item[size];
+            for (int i = 0; i < _count; i++)
+            {
+                larger[i] = _slots[Index(i)];
+            }
+
+            _slots = larger;
+            _head = 0;
         }
-        int slot = (_head + _count) % Capacity;
-        frame.CopyTo(_slots[slot]);
-        _lengths[slot] = frame.Length;
-        _senders[slot] = authenticatedSenderId;
+
+        _slots[Index(_count)] = new Item { Frame = frame.ToArray(), Sender = authenticatedSenderId };
         _count++;
+        PayloadBytes += header.PayloadLength;
         return IpcEnqueueStatus.Accepted;
     }
 
-    /// <summary>
-    /// Copy the oldest message to an owned output buffer. A short output
-    /// buffer does not dequeue or truncate the pending frame.
-    /// </summary>
+    /// <summary>Inspect the next frame without consuming it.</summary>
+    public bool TryPeek(out IpcFrameHeader header, out ulong senderId)
+    {
+        header = default;
+        senderId = 0;
+        if (_count == 0 || !IpcFrameCodec.TryRead(_slots[_head].Frame!, out header))
+        {
+            return false;
+        }
+
+        senderId = _slots[_head].Sender;
+        return true;
+    }
+
+    /// <summary>Copy a whole frame and wipe the queue's copy after delivery.</summary>
     public bool TryDequeue(Span<byte> destination, out int written, out ulong senderId)
     {
         written = 0;
         senderId = 0;
-        if (_count == 0 || destination.Length < _lengths[_head])
+        if (_count == 0 || _slots[_head].Frame is not byte[] frame || destination.Length < frame.Length)
         {
             return false;
         }
-        written = _lengths[_head];
-        senderId = _senders[_head];
-        _slots[_head].AsSpan(0, written).CopyTo(destination);
-        // Clear both metadata and payload so future services do not retain
-        // unconsumed previous-message data in their queue buffers.
-        Array.Clear(_slots[_head], 0, written);
-        _lengths[_head] = 0;
-        _senders[_head] = 0;
-        _head = (_head + 1) % Capacity;
-        _count--;
+
+        written = frame.Length;
+        senderId = _slots[_head].Sender;
+        frame.AsSpan().CopyTo(destination);
+        RemoveHead();
         return true;
     }
 
+    private void RemoveHead()
+    {
+        byte[] frame = _slots[_head].Frame!;
+        PayloadBytes -= (ulong)(frame.Length - IpcFrameCodec.HeaderLength);
+        Array.Clear(frame, 0, frame.Length);
+        _slots[_head] = default;
+        _head = Index(1);
+        _count--;
+    }
+
+    /// <summary>Wipe undelivered messages and release their buffers.</summary>
     public void Clear()
     {
-        for (int i = 0; i < Capacity; i++)
+        while (_count != 0)
         {
-            Array.Clear(_slots[i], 0, _lengths[i]);
-            _lengths[i] = 0;
-            _senders[i] = 0;
+            RemoveHead();
         }
+
         _head = 0;
-        _count = 0;
     }
 }
