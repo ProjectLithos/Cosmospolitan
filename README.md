@@ -2,104 +2,120 @@
 
 **A multi-kernel development fork of [Cosmos gen3](https://github.com/CosmosOS/Cosmos)** — a .NET-based operating-system construction kit.
 
-Cosmospolitan aims to let developers build operating systems with a choice of **monolithic**, **microkernel**, **hybrid**, and eventually **custom** kernel architectures, while retaining the managed-language development experience of Cosmos.
+Cosmospolitan aims to let developers build operating systems using monolithic, microkernel, hybrid or custom kernel architectures, while retaining the managed-language development experience of Cosmos. Common application interfaces should work independently of the selected kernel architecture.
 
-> **Development status:** Experimental. The x86-64 DevKernel has been built into an ELF and bootable ISO and launched in QEMU on Windows. This is **not** a claim that the microkernel, all kernel variants, every driver, or the entire .NET runtime is production-ready. Features described as *planned* below are not complete.
+**Development update: 0.2.2 — 16 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The current development priority is an application execution system, with **Shell as the first application to be separated from the kernel**. The original DevKernel shell remains the working development/recovery environment until the external shell is proven usable.
 
-## How is Cosmospolitan different from the original Cosmos?
+> Experimental development project. Successful builds and specific diagnostic passes are not a guarantee of production readiness. The current native ABI loader has been tested on the host, not activated in a live guest.
 
-Cosmospolitan is based on **Cosmos gen3**, not the older IL2CPU-based Cosmos gen2. Gen3 already uses the official **.NET NativeAOT** toolchain, Limine, and supports C# and Visual Basic kernels as well as x64 and ARM64 targets. These are **upstream capabilities**, not Cosmospolitan inventions.
+## What we have now
 
-| Area | Original Cosmos gen3 | Cosmospolitan |
-| --- | --- | --- |
-| Primary design | Managed-language bare-metal kernel construction kit | Extends the kit toward selectable **monolithic, microkernel, hybrid and custom** kernel designs |
-| Kernel architecture | Established gen3 kernel/runtime and driver framework | **Monolithic path retained**; microkernel isolation and service separation **under active development**; hybrid/custom **planned** |
-| Source organisation | Original Cosmos project structure | Reorganised into **`src/Common`**, **`src/x86-64`** and **`src/ARM64`** to clarify common vs. architecture-specific code |
-| .NET compilation | **NativeAOT**, already supported upstream | Retains upstream NativeAOT and adds integration and debugging work for the evolving kernel architecture; **not yet a separately recognised .NET target** |
-| CPU and scheduling | Gen3 scheduler and architecture-specific interrupt facilities | Additional **SMP diagnostics** and work on multiple processors, AP startup, per-CPU state and safe managed-runtime handoff; full microkernel scheduling still being validated |
-| Kernel tests | Upstream build and kernel test projects | Additional SMP preflight and diagnostic commands; goal is a comprehensive, additive test harness, **not yet a guarantee of complete test coverage** |
-| Windows workflow | Standard Cosmos/.NET project build tooling | `Update.bat` for **incremental updates**, build, **run an existing ISO without recompiling**, and source commit/push |
-| QEMU and storage | Upstream tooling and kernel examples | Current Windows DevKernel workflow uses QEMU with **four configured virtual CPUs** and a **persistent disk**; the user-data partition is intended to survive boot-partition refreshes |
+| Area | Current state |
+| --- | --- |
+| Build and boot | Windows .NET/NativeAOT build, ELF linking, Limine ISO generation and x86-64 QEMU boot have been demonstrated. |
+| Source architecture | Reorganised into shared `src/Common`, `src/x86-64` and `src/ARM64` components, with kernel-type separation in development. |
+| SMP | Native AP startup, detected CPU topology, per-CPU state, TSS/exception stacks, managed scheduling and GC coordination work, with specific diagnostic passes reported during development. General workload and hardware coverage remain incomplete. |
+| Memory management | Physical-frame ownership/reclamation, user mappings, virtual address-space roots, mapping/protection diagnostics, TLB coordination, demand paging, file-backed mappings, fault handling and saved user context are under development with passing guest diagnostics reported. General process isolation, lifetime and concurrency guarantees are not established solely by those tests. |
+| User-mode execution | Fixed Ring 3 transition, context and fault/resume diagnostic paths exist; unrestricted schedulable user processes are not yet supported. |
+| IPC | Architecture-neutral CIPC frame codec, mailbox and worker messaging infrastructure; production service isolation and authenticated kernel transport are unfinished. |
+| Storage | VFS and FAT infrastructure; protected boot/system partition and separately persistent Users data volume in the Windows/QEMU development profile. |
+| Console and shell | Working in-kernel DevKernel shell, command history, editing, virtual consoles, diagnostic commands and colour facilities. 0.1.67 introduced a colour/privileged disk-Lua command foundation; its guest behaviour has not been independently verified here. |
+| CABI | Common C/C# contracts, draft syscall identifiers, architecture-specific application trap stubs, reference syscall dispatcher, x64 entry/return foundation, static ELF validator/transactional loader and application startup record builder. Native host and cross-compilation checks have passed. Hardware activation and managed integration remain incomplete. |
+| Drivers and services | Inherited gen3 drivers, graphics, network, storage and other facilities; support varies by architecture and configuration. |
 
-The focus is **kernel architecture and developer workflow**, rather than claiming to have rewritten or replaced features inherited from the original project. Features such as networking, graphics, filesystems, devices and languages should be attributed to upstream unless a specific Cosmospolitan change is documented.
+The source repository baseline inspected for this update is commit `cc3513a829f6dfab08e7b373ebddfba64af85792` plus the supplied incremental ABI updates. Later local changes and test results have not been independently inspected. See the [release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-2.md) for this update's specific evidence.
 
-## Kernel choices and progress
+## What we are currently working on
 
-- **Monolithic:** The existing Cosmos gen3-style kernel path is the current working foundation.
-- **Microkernel:** The priority development track. The intended direction is minimal privileged kernel responsibilities, isolated services, explicit inter-process communication (IPC), protected address spaces and carefully controlled scheduling. Diagnostic infrastructure exists; end-to-end isolation and services are **not yet complete or verified**.
-- **Hybrid:** Planned kernel option combining microkernel-style separation with selected in-kernel facilities.
-- **Custom:** Planned facility for developers to choose and combine kernel capabilities. Its selection interface and compatibility checks are still to be completed.
+### Application execution and CABI
 
-The project's goal is to support these choices without forcing every OS built with the kit to use the same console, filesystem or service model.
+The [CABI specification](Docs/ABI/CABI-1.0-Draft-1.md) defines a common application contract for every supported kernel type, with System V AMD64 and AAPCS64 architecture bindings. ELF64 is the initial executable format. Applications use fixed-width records, opaque handles and syscalls rather than direct access to kernel C# objects.
 
-## What is currently demonstrated?
+| Milestone | Status |
+| --- | --- |
+| Common ABI definitions and generated C/C# constants | Draft implemented; managed build unverified |
+| x86-64 syscall entry, register handling and reference dispatcher | Native source and host checks implemented; not activated |
+| ELF64 validation and segment preparation, startup argv/envp | Native reference implementation; host and linked x64/ARM64 fixture validation passed |
+| Live process loader, scheduler ownership, safe IRQ/NMI and syscall activation | In progress; not yet implemented end to end |
+| Process spawn/exit/wait, console I/O, memory, filesystem and IPC service integration | Pending live kernel bindings |
+| Independent executable loaded from protected System storage | Pending guest demonstration |
+| C# application NativeAOT runtime and SDK | Pending |
+| Independent Shell executable | First migration target; pending |
+| Remaining disk-resident commands, dynamic help/man, command metadata | After independent Shell |
+| ARM64 live syscall and execution support | Pending architecture implementation and guest tests |
 
-In the Windows development configuration, the update/build pipeline has demonstrated:
+The intended normal boot path is:
 
-- Building the Cosmos SDK and local packages, including architecture-specific NuGet assets.
-- Compiling the x86-64 DevKernel, linking its ELF, and creating a Limine boot ISO.
-- Booting the development kernel under QEMU.
-- A shell with diagnostic commands, including SMP-related inspections.
-- Launching an already-built ISO without rebuilding source via `Update.bat run`.
+```text
+Kernel -> initialise services -> load System:/Command/Shell.elf
+       -> isolated user-mode Shell -> launch Command/*.elf -> wait/return
+```
 
-**An ISO build is not proof of full runtime correctness.** SMP concurrency, garbage collection during multi-CPU activity, user/kernel isolation, filesystem persistence and the planned kernel variants require further tests.
+Shell owns its prompt, command parsing, history and command discovery. A trusted loader resolves executable files on the System drive. Ordinary commands are independently compiled programs; a file that merely invokes a compiled-in command does not meet the goal. The application ABI provides coloured console output and access to operating system services. Test commands remain separately discoverable under `Command/Tests`; ordinary help omits them. Keep the current in-kernel shell as development/recovery tooling until the external Shell works; do not treat the fallback as completion.
+
+CABI must not expose privileged kernel pointers or managed object references. Executable validation, explicit handle rights, per-process memory, bounded buffer validation, safe trap entry and resource cleanup are essential. CABI is not yet frozen or a supported general-purpose runtime. In particular, normal Linux ELF files and standard .NET NativeAOT executables are not automatically compatible.
+
+## Kernel choices
+
+- **Monolithic:** Current working gen3-style foundation; privileged services execute in kernel space.
+- **Microkernel:** Priority development track; minimal privileged mechanisms and isolated service processes communicating via IPC. Full service migration remains unfinished.
+- **Hybrid:** Intended combination of isolated services and selected privileged services; planned.
+- **Custom:** Intended developer-configured kernel satisfying selected contracts; planned.
+
+The same application binary should work on all conforming kernel types for its CPU architecture and required ABI feature set. This does not mean an x86-64 executable can run directly on ARM64.
 
 ## Building and running on Windows
 
-This section describes the **current project development workflow**, not a one-click public installer. The source tree requires its build dependencies and tools, including .NET SDK, NativeAOT packages, Clang/LLVM, Limine and QEMU. Exact versions and acquisition steps should be checked against the repository's build configuration and setup scripts.
-
-From the root of a prepared Cosmospolitan checkout, open PowerShell:
+From a prepared checkout with the required .NET SDK, NativeAOT dependencies, Clang/LLVM, Limine and QEMU installed, use PowerShell:
 
 ```powershell
-# Install incremental Cosmospolitan-0-0-N.zip updates found by the updater.
+# Apply the latest incremental ZIP from the configured Downloads directory.
 .\Update.bat
 
-# Build the SDK/packages and DevKernel ISO.
+# Apply/build using the current project workflow.
 .\Update.bat build
 
-# Run the last generated ISO in QEMU WITHOUT compiling it again.
+# Run the previous ISO without compiling it again.
 .\Update.bat run
 
-# Stage and push permitted project files (requires a configured Git identity
-# and write access to the configured GitHub remote).
+# Commit and push permitted source files after verification.
 .\Update.bat commit
 ```
 
-The current ISO output may be found at `output-x64/DevKernel.iso` or in `artifacts/bin/DevKernel/debug/cosmos/DevKernel.iso` depending on which build stage completed. The updater's run mode selects a prebuilt ISO and uses the configured QEMU launcher.
+The current update numbering uses `Cosmospolitan-0-2-N.zip`. These archives contain incremental changes, not a standalone full source tree. A clean installation needs a full repository checkout and matching dependencies. The current update does not alter the build system, updater or internal package-version properties.
 
-**Important:** The updater's ZIP files are incremental patches, **not** a complete source checkout. A clean installation needs a complete repository checkout and the matching prerequisites. Do not replace a developer's working tree with an incremental ZIP alone.
-
-The default QEMU development image includes a boot partition and a separate persistent **Users** data partition. The launch workflow refreshes the boot partition as needed and should not format or recreate the Users partition. Back up valuable data before experimenting with new storage code.
+The x64 ISO may be in `output-x64/DevKernel.iso` or `artifacts/bin/DevKernel/debug/cosmos/DevKernel.iso`, depending on the build. The launcher selects an existing ISO for run mode. CPU-aware tests must discover the actual CPU count, not assume a four-CPU guest. Preserve the Users data partition when refreshing the boot partition and back up valuable data before testing storage changes.
 
 ## Repository layout
 
 ```text
 src/
-  Common/        Shared kernel, runtime, drivers, build tools and userland
-  x86-64/        x86-64-specific kernel and native implementations
-  ARM64/         ARM64-specific components
+  Common/        Shared kernel, runtime, drivers, build and userland
+  x86-64/        x86-64-specific implementations
+  ARM64/         ARM64-specific implementations
 examples/
-  DevKernel/     Development kernel, shell and diagnostic commands
+  DevKernel/     Development kernel, current shell and diagnostics
   CSharpKernel/  C# kernel example
   VisualBasicKernel/  Visual Basic kernel example
-tests/           Host and kernel-level tests
-tools/          Update, dependency, build and QEMU scripts
+tests/           Host and guest tests
+Docs/ABI/        Application ABI specification
+Docs/ReleaseNotes/  Release-specific development notes
 ```
 
-Some paths and package naming conventions are still evolving as the multi-kernel architecture is implemented.
+Paths may continue to evolve. Local updater and build scripts are part of the developer workflow and may not be tracked in the public repository.
 
-## Testing principles
+## Testing and evidence
 
-Testing should discover the **actual number of available CPUs** rather than assume QEMU always supplies four CPUs. Any new runtime or kernel functionality should add corresponding tests. Tests should distinguish **compiled**, **linked**, **booted**, and **behaviourally verified** outcomes; none implies all the others.
+Distinguish host tests, cross-compilation, guest build/link, boot, runtime diagnostic results and end-to-end application conformance. None alone proves the others. The ABI host test runner is `tests/Cosmos.Kernel.Contracts.AbiTests/run_native_tests.sh`; the linked freestanding fixture check is `run_linked_fixtures.sh` in the same directory. They require Bash and a C compiler, plus Clang/LLD for the linked fixtures. The managed contract checks are in `Cosmos.Kernel.Contracts.AbiTests.csproj`. ABI feature flags must not be advertised as live kernel capabilities until the implementation is operational.
 
-## Relationship to upstream Cosmos
+## Relationship to Cosmos gen3
 
-This is an **independent fork / derivative**, not an official release of CosmosOS. The underlying concepts and substantial code originate from the Cosmos contributors. Upstream documentation and features should be credited to the [Cosmos project](https://github.com/CosmosOS/Cosmos), whose [gen3 README](https://github.com/CosmosOS/Cosmos/blob/gen3/README.md) describes its NativeAOT architecture and supported hardware and software features.
+Cosmospolitan is an independent fork, not an official CosmosOS release. Upstream gen3 already supplies NativeAOT, Limine, managed kernel development and architecture support; these are not Cosmospolitan inventions. Cosmospolitan's focus is selectable kernel architectures, shared interfaces, isolation, independent application execution and developer workflow. See the [upstream project](https://github.com/CosmosOS/Cosmos) for its inherited facilities and documentation. Cosmospolitan is not yet a separately recognised .NET compilation target.
 
-Cosmospolitan development: [ProjectLithos/Cosmospolitan](https://github.com/ProjectLithos/Cosmospolitan).
+Project: [ProjectLithos/Cosmospolitan](https://github.com/ProjectLithos/Cosmospolitan).
 
-**Licensing:** Preserve the upstream project's BSD 3-Clause licence, original copyright notices and the separate licences of bundled or downloaded components. See the repository's licence files for the applicable terms. This README does not change those licences.
+**Licensing:** Preserve upstream BSD 3-Clause notices and the separate licences of bundled or downloaded components. This README does not change any licence.
 
 ## Contributing
 
-Issues and contributions are welcome when accompanied by a reproducible build or runtime test, especially for the microkernel, SMP, runtime interfaces and architecture separation. Please distinguish a feature proposal from an implemented and tested feature.
+Contributions with reproducible builds or runtime tests are welcome, especially around ABI integration, process isolation, SMP, memory and architecture separation. Keep completed source changes distinct from local scripts, logs and binary release artifacts. Document known limitations and do not report a proposed or host-only feature as guest-verified.
