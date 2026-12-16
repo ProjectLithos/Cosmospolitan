@@ -2,6 +2,8 @@
 using System;
 using System.Runtime.InteropServices;
 using Cosmos.Kernel.Contracts.Abi;
+using Cosmos.Kernel.Core.Scheduler;
+using Cosmos.Kernel.Contracts.Memory;
 using Access = Cosmos.Kernel.Contracts.Memory.UserMappingPermissions;
 using Frame = Cosmos.Kernel.Core.Memory.ProcessPageAccount.Run;
 
@@ -9,8 +11,8 @@ namespace Cosmos.Kernel.System.Diagnostics;
 
 public static partial class MemoryDiagnostics
 {
-    /// <summary>Prepare and inspect an inactive CABI image, then reclaim every page.
-    /// No process is registered, no user code is run and no capability is advertised.</summary>
+    /// <summary>Prepare and register an inactive CABI image, then retire it through the scheduler.
+    /// No user code is run and no capability is advertised.</summary>
     public static long PrepareCabiImage(byte[] executable, byte[] name, out ulong entry,
         out ulong stack, out ulong startup, out ulong pages)
     {
@@ -29,6 +31,10 @@ internal static partial class RootSwitchProbe
     [LibraryImport("*", EntryPoint = "cabi_prepare_image")]
     internal static unsafe partial long PrepareCabiImage(byte* image, nuint size, byte* name,
         nuint nameSize, uint arch, ulong* words, nuint wordCount, byte* startup, nuint capacity);
+
+    [LibraryImport("*", EntryPoint = "cabi_x64_initial_context")]
+    internal static unsafe partial int InitialCabiContext(ulong entry, ulong stack, ulong startup,
+        ulong* registers, nuint count);
 }
 
 internal sealed partial class OfflineAddressSpace
@@ -50,6 +56,7 @@ internal sealed partial class OfflineAddressSpace
             return CabiNumbers.StatusInvalidArgument;
         }
         OfflineAddressSpace? space = null;
+        ProcessRecord? process = null;
         long result = CabiNumbers.StatusIoError;
         try
         {
@@ -76,7 +83,8 @@ internal sealed partial class OfflineAddressSpace
             // Each mapping can require at most three private table frames.
             // The lower-half root stays inactive; no live CR3 or TLB changes.
             space = new OfflineAddressSpace(1 + count * 4, 52, true, count);
-            if (space._root == null) { return CabiNumbers.StatusOutOfMemory; }
+            Frame? root = space._root;
+            if (root == null) { return CabiNumbers.StatusOutOfMemory; }
             int mapped = 0;
             for (int index = 0; index < (int)plan[4]; index++)
             {
@@ -128,16 +136,141 @@ internal sealed partial class OfflineAddressSpace
                 return CabiNumbers.StatusIoError;
             }
             start.AsSpan().CopyTo(new Span<byte>(record.Address, CabiPageBytes));
+            if (!space.CheckCabiCopy(low, plan[1], plan[2], start))
+            {
+                return CabiNumbers.StatusIoError;
+            }
+
+            // No CPU-specific selectors or live stack pointer are selected here.
+            // The initial register image is owned by the scheduler record.
+            ulong[] registers = new ulong[18];
+            fixed (ulong* registerPointer = registers)
+            {
+                if (RootSwitchProbe.InitialCabiContext(plan[0], plan[1], plan[2],
+                    registerPointer, (nuint)registers.Length) != 1)
+                {
+                    return CabiNumbers.StatusIoError;
+                }
+            }
+
+            if (registers[5] != plan[2] || registers[7] != plan[1] ||
+                registers[16] != plan[0] || registers[17] != 0x202 || SchedulerManager.ProcessCapacity == 0)
+            {
+                return CabiNumbers.StatusIoError;
+            }
+
             entry = plan[0]; stack = plan[1]; startup = plan[2]; pages = space._account.Pages;
-            result = CabiNumbers.StatusOk;
+            // Do not place an application root in the diagnostic root slots.
+            // Once registered, only the process lifecycle owns these frames.
+            ProcessRecord candidate = new(space._account, 0, 0, 0)
+            {
+                Application = new ApplicationLaunchContext(root.Physical, registers),
+            };
+            if (!SchedulerManager.RegisterProcess(candidate))
+            {
+                return CabiNumbers.StatusBusy;
+            }
+
+            process = candidate;
+            result = candidate.Id != 0 ? CabiNumbers.StatusOk : CabiNumbers.StatusIoError;
         }
         catch (OutOfMemoryException) { result = CabiNumbers.StatusOutOfMemory; }
         finally
         {
-            // No thread or live root ever references these frames.
-            space?._account.Close();
+            // Once published, retire via the scheduler, not by freeing the
+            // process account directly. No runnable member has been created.
+            if (process != null)
+            {
+                SchedulerManager.StopProcess(process);
+            }
+            else
+            {
+                space?._account.Close();
+            }
         }
+        if (process != null && (!process.Stopping || !process.Claimed ||
+            SchedulerManager.FindProcess(process.Id) != null))
+        {
+            return CabiNumbers.StatusIoError;
+        }
+
         return space != null && space._account.Pages != 0 ? CabiNumbers.StatusIoError : result;
+    }
+
+    // Single-owner, inactive image only. Never use this routine for a running
+    // address space: live mappings require a scheduler-owned pin/lease protocol.
+    // Preflight the entire buffer before copying any byte, including across pages.
+    private unsafe bool CopyCabiBuffer(ulong address, Span<byte> buffer, bool toUser)
+    {
+        if (buffer.IsEmpty || !X64UserMemoryValidation.TryValidateBuffer(address,
+            (ulong)buffer.Length, out ulong end))
+        {
+            return false;
+        }
+
+        Access required = toUser ? Data : Read;
+        for (ulong page = address & ~4095UL; page < end; page += CabiPageBytes)
+        {
+            Frame? frame = Walk(page, out Access access);
+            if (frame == null || frame.Address == null || (access & required) != required)
+            {
+                return false;
+            }
+        }
+
+        int copied = 0;
+        while (copied < buffer.Length)
+        {
+            ulong current = address + (ulong)copied;
+            Frame? frame = Walk(current, out _);
+            if (frame == null || frame.Address == null)
+            {
+                return false;
+            }
+
+            int offset = (int)(current & 4095UL);
+            int count = global::System.Math.Min(buffer.Length - copied, CabiPageBytes - offset);
+            Span<byte> memory = new(frame.Address + offset, count);
+            if (toUser)
+            {
+                buffer.Slice(copied, count).CopyTo(memory);
+            }
+            else
+            {
+                memory.CopyTo(buffer.Slice(copied, count));
+            }
+
+            copied += count;
+        }
+
+        return true;
+    }
+
+    private bool CheckCabiCopy(ulong low, ulong top, ulong startup, byte[] start)
+    {
+        Span<byte> sample = stackalloc byte[16];
+        Span<byte> observed = stackalloc byte[16];
+        sample.Fill(0x5a);
+        ulong crossPage = low + CabiPageBytes - 8;
+        if (!CopyCabiBuffer(crossPage, sample, true) ||
+            !CopyCabiBuffer(crossPage, observed, false) || !observed.SequenceEqual(sample) ||
+            CopyCabiBuffer(startup, sample, true) || CopyCabiBuffer(low - 8, sample, true) ||
+            CopyCabiBuffer(top - 8, sample, true) || CopyCabiBuffer(ulong.MaxValue - 4, sample, false) ||
+            !CopyCabiBuffer(startup, observed, false) || !observed.SequenceEqual(start.AsSpan(0, 16)))
+        {
+            return false;
+        }
+
+        // Failed cross-page writes must not have changed the mapped portion.
+        sample.Clear();
+        observed.Clear();
+        if (!CopyCabiBuffer(top - 8, observed.Slice(0, 8), false) ||
+            !observed.SequenceEqual(sample))
+        {
+            return false;
+        }
+
+        return CopyCabiBuffer(crossPage, sample, true);
     }
 }
 #endif

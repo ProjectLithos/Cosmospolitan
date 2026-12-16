@@ -14,6 +14,10 @@ internal sealed class ProcessRecord
         Leaf = leaf;
     }
 
+    // Application roots are deliberately kept separate from diagnostic roots.
+    // No diagnostic worker or existing managed thread may activate this image.
+    internal ApplicationLaunchContext? Application { get; init; }
+
     internal sealed class Channel
     {
         internal InterruptEvent Wake { get; } = new();

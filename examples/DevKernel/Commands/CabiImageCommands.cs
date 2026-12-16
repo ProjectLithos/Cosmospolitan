@@ -16,7 +16,7 @@ internal static class CabiImageCommands
         {
             Name = "cabiimage",
             Usage = "cabiimage [file.elf]",
-            Description = "Prepare an inactive application image and release its pages (does not execute)",
+            Description = "Prepare, register and retire an inactive application image (does not execute)",
             MaxArgs = 1,
             Execute = static (context, args) => Run(context, args),
         });
@@ -67,7 +67,7 @@ internal static class CabiImageCommands
             out ulong entry, out ulong stack, out ulong startup, out ulong pages);
         if (status == 0)
         {
-            Terminal.Success("CABI image prepared and reclaimed (not executed).");
+            Terminal.Success("CABI image registered and retired (not executed).");
             Terminal.InfoLine("Entry", entry.ToString("X16"));
             Terminal.InfoLine("Stack top", stack.ToString("X16"));
             Terminal.InfoLine("Startup", startup.ToString("X16"));

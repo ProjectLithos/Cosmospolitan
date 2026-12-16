@@ -4,9 +4,9 @@
 
 Cosmospolitan aims to let developers build operating systems using monolithic, microkernel, hybrid or custom kernel architectures, while retaining the managed-language development experience of Cosmos. Common application interfaces should work independently of the selected kernel architecture.
 
-**Development update: 0.2.4 — 16 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The current development priority is an application execution system, with **Shell as the first application to be separated from the kernel**. The original DevKernel shell remains the working development/recovery environment until the external shell is proven usable.
+**Development update: 0.2.5 — 16 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The current development priority is an application execution system, with **Shell as the first application to be separated from the kernel**. The original DevKernel shell remains the working development/recovery environment until the external shell is proven usable.
 
-> Experimental development project. Successful builds and specific diagnostic passes are not a guarantee of production readiness. The native ABI loader has passed host checks. A new managed adapter prepares inactive x64 process images using the existing physical-page account and page-table builder; the first managed build of that adapter failed on IDE0031 and RS0016. Release 0.2.4 corrects the null check and supplies an API registration helper; the corrected build and guest run are pending. Live application execution is not enabled.
+> Experimental development project. Successful builds and specific diagnostic passes are not a guarantee of production readiness. The native ABI loader has passed host checks. The managed image-preparation adapter uses the existing physical-page account and page-table builder. The developer reported the 0.2.4 build correction worked. Release 0.2.5 adds initial register construction, inactive process registration and scheduler-owned retirement; its Windows build and guest diagnostic are not yet verified. Live application execution is not enabled.
 
 ## What we have now
 
@@ -20,10 +20,10 @@ Cosmospolitan aims to let developers build operating systems using monolithic, m
 | IPC | Architecture-neutral CIPC frame codec, mailbox and worker messaging infrastructure; production service isolation and authenticated kernel transport are unfinished. |
 | Storage | VFS and FAT infrastructure; protected boot/system partition and separately persistent Users data volume in the Windows/QEMU development profile. |
 | Console and shell | Working in-kernel DevKernel shell, command history, editing, virtual consoles, diagnostic commands and colour facilities. 0.1.67 introduced a colour/privileged disk-Lua command foundation; its guest behaviour has not been independently verified here. |
-| CABI | Common C/C# contracts, draft syscall identifiers, architecture-specific application trap stubs, reference syscall dispatcher, x64 entry/return foundation, static ELF validator/transactional loader and application startup record builder. Native host and cross-compilation checks have passed. A native/managed bridge and inactive x64 application-image adapter now connect the validator to process-owned pages; the guest build and execution remain unverified. |
+| CABI | Common C/C# contracts, draft syscall identifiers, architecture-specific application trap stubs, reference syscall dispatcher, x64 entry/return foundation, static ELF validator/transactional loader and application startup record builder. Native host and cross-compilation checks have passed. A native/managed bridge connects the validator to process-owned pages. Release 0.2.5 adds inactive launch context ownership and retirement through the scheduler; the new guest path remains unverified. |
 | Drivers and services | Inherited gen3 drivers, graphics, network, storage and other facilities; support varies by architecture and configuration. |
 
-The source repository baseline inspected for this update is commit `cc3513a829f6dfab08e7b373ebddfba64af85792` plus the supplied incremental ABI updates. Later local changes and test results have not been independently inspected. See the [release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-3.md) for the image preparation implementation. See [0.2.4 repair notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-4.md) for the Windows build correction.
+The source repository baseline inspected for this update is commit `6bed6606f1893da854070e75d845fec43dcc8166` (0.2.4). The developer reported the corrected 0.2.4 build worked. The changes in 0.2.5 have not yet been built or booted on Windows. See the [release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-3.md) for the image preparation implementation. See [0.2.4 repair notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-4.md) for the Windows build correction and [0.2.5 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-5.md) for the new scheduler-owned context.
 
 ## What we are currently working on
 
@@ -36,8 +36,9 @@ The [CABI specification](Docs/ABI/CABI-1.0-Draft-1.md) defines a common applicat
 | Common ABI definitions and generated C/C# constants | Draft implemented; Cosmos.Kernel.Contracts compiled and packed on Windows in the 0.2.3 build |
 | x86-64 syscall entry, register handling and reference dispatcher | Native source and host checks implemented; not activated |
 | ELF64 validation and segment preparation, startup argv/envp | Native reference implementation; host and linked x64/ARM64 fixture validation passed |
-| Native/managed loader bridge and inactive x64 process image | Implemented in source: final-permission segments, zeroed BSS, read-only startup, guarded NX stack, process-owned frame cleanup; native bridge host/cross-compile checks passed; 0.2.3 managed build blocked by two analyzer errors; 0.2.4 repairs supplied, build/guest check pending |
-| Live process loader, scheduler ownership, safe IRQ/NMI and syscall activation | Next: retain prepared images for scheduler-owned activation; not yet implemented end to end |
+| Native/managed loader bridge and inactive x64 process image | Implemented in source: final-permission segments, zeroed BSS, read-only startup, guarded NX stack, process-owned frame cleanup; native bridge host/cross-compile checks passed; 0.2.3 analyzer errors corrected in 0.2.4; successful build reported by developer |
+| Inactive scheduler-owned application contexts | 0.2.5: build initial register state, transfer image ownership to process registry and retire through scheduler; managed guest verification pending |
+| Live process loader, scheduler activation, safe IRQ/NMI and syscall activation | Outstanding; no application is yet runnable |
 | Process spawn/exit/wait, console I/O, memory, filesystem and IPC service integration | Pending live kernel bindings |
 | Independent executable loaded from protected System storage | Pending guest demonstration |
 | C# application NativeAOT runtime and SDK | Pending |
@@ -56,7 +57,7 @@ Shell owns its prompt, command parsing, history and command discovery. A trusted
 
 CABI must not expose privileged kernel pointers or managed object references. Executable validation, explicit handle rights, per-process memory, bounded buffer validation, safe trap entry and resource cleanup are essential. CABI is not yet frozen or a supported general-purpose runtime. In particular, normal Linux ELF files and standard .NET NativeAOT executables are not automatically compatible.
 
-The temporary administrator diagnostic `cabiimage` prepares an embedded ELF image on real kernel-managed pages and releases it without executing. `cabiimage /Users/example.elf` accepts an existing regular ELF file up to 8 MiB on the Users volume. The initial diagnostic profile allows up to 1,024 mapped pages, including a 16-page stack and one startup page; it accepts only argv[0] and zero inherited handles. These are development limits, not final ABI restrictions. The System partition is not mounted or changed by this diagnostic.
+The temporary administrator diagnostic `cabiimage` prepares an embedded ELF image on real kernel-managed pages, checks cross-page reads/writes and read-only/guard boundaries, builds the initial x86-64 register image, registers the inactive process and retires it via the scheduler without executing. `cabiimage /Users/example.elf` accepts an existing regular ELF file up to 8 MiB on the Users volume. The initial diagnostic profile allows up to 1,024 mapped pages, including a 16-page stack and one startup page; it accepts only argv[0] and zero inherited handles. These are development limits, not final ABI restrictions. The System partition is not mounted or changed by this diagnostic.
 
 ## Kernel choices
 
@@ -85,7 +86,7 @@ From a prepared checkout with the required .NET SDK, NativeAOT dependencies, Cla
 .\Update.bat commit
 ```
 
-The current update numbering uses `Cosmospolitan-0-2-N.zip`. These archives contain incremental changes, not a standalone full source tree. A clean installation needs a full repository checkout and matching dependencies. The current update does not alter the build system, updater or internal package-version properties.
+The current update numbering uses `Cosmospolitan-0-2-N.zip`. These archives contain incremental changes, not a standalone full source tree. A clean installation needs a full repository checkout and matching dependencies. The current update does not alter the build system, updater or internal package-version properties. A separately supplied, optional local Git prepare-commit-msg hook can replace the updater’s generic commit subject with matching release-specific notes and a summary of staged source changes. The hook is installed once, preserves custom commit messages, and does not change source staging or push behaviour.
 
 The x64 ISO may be in `output-x64/DevKernel.iso` or `artifacts/bin/DevKernel/debug/cosmos/DevKernel.iso`, depending on the build. The launcher selects an existing ISO for run mode. CPU-aware tests must discover the actual CPU count, not assume a four-CPU guest. Preserve the Users data partition when refreshing the boot partition and back up valuable data before testing storage changes.
 
