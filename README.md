@@ -4,9 +4,9 @@
 
 Cosmospolitan aims to let developers build operating systems using monolithic, microkernel, hybrid or custom kernel architectures, while retaining the managed-language development experience of Cosmos. Common application interfaces should work independently of the selected kernel architecture.
 
-**Development update: 0.2.2 — 16 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The current development priority is an application execution system, with **Shell as the first application to be separated from the kernel**. The original DevKernel shell remains the working development/recovery environment until the external shell is proven usable.
+**Development update: 0.2.4 — 16 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The current development priority is an application execution system, with **Shell as the first application to be separated from the kernel**. The original DevKernel shell remains the working development/recovery environment until the external shell is proven usable.
 
-> Experimental development project. Successful builds and specific diagnostic passes are not a guarantee of production readiness. The current native ABI loader has been tested on the host, not activated in a live guest.
+> Experimental development project. Successful builds and specific diagnostic passes are not a guarantee of production readiness. The native ABI loader has passed host checks. A new managed adapter prepares inactive x64 process images using the existing physical-page account and page-table builder; the first managed build of that adapter failed on IDE0031 and RS0016. Release 0.2.4 corrects the null check and supplies an API registration helper; the corrected build and guest run are pending. Live application execution is not enabled.
 
 ## What we have now
 
@@ -20,10 +20,10 @@ Cosmospolitan aims to let developers build operating systems using monolithic, m
 | IPC | Architecture-neutral CIPC frame codec, mailbox and worker messaging infrastructure; production service isolation and authenticated kernel transport are unfinished. |
 | Storage | VFS and FAT infrastructure; protected boot/system partition and separately persistent Users data volume in the Windows/QEMU development profile. |
 | Console and shell | Working in-kernel DevKernel shell, command history, editing, virtual consoles, diagnostic commands and colour facilities. 0.1.67 introduced a colour/privileged disk-Lua command foundation; its guest behaviour has not been independently verified here. |
-| CABI | Common C/C# contracts, draft syscall identifiers, architecture-specific application trap stubs, reference syscall dispatcher, x64 entry/return foundation, static ELF validator/transactional loader and application startup record builder. Native host and cross-compilation checks have passed. Hardware activation and managed integration remain incomplete. |
+| CABI | Common C/C# contracts, draft syscall identifiers, architecture-specific application trap stubs, reference syscall dispatcher, x64 entry/return foundation, static ELF validator/transactional loader and application startup record builder. Native host and cross-compilation checks have passed. A native/managed bridge and inactive x64 application-image adapter now connect the validator to process-owned pages; the guest build and execution remain unverified. |
 | Drivers and services | Inherited gen3 drivers, graphics, network, storage and other facilities; support varies by architecture and configuration. |
 
-The source repository baseline inspected for this update is commit `cc3513a829f6dfab08e7b373ebddfba64af85792` plus the supplied incremental ABI updates. Later local changes and test results have not been independently inspected. See the [release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-2.md) for this update's specific evidence.
+The source repository baseline inspected for this update is commit `cc3513a829f6dfab08e7b373ebddfba64af85792` plus the supplied incremental ABI updates. Later local changes and test results have not been independently inspected. See the [release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-3.md) for the image preparation implementation. See [0.2.4 repair notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-4.md) for the Windows build correction.
 
 ## What we are currently working on
 
@@ -33,10 +33,11 @@ The [CABI specification](Docs/ABI/CABI-1.0-Draft-1.md) defines a common applicat
 
 | Milestone | Status |
 | --- | --- |
-| Common ABI definitions and generated C/C# constants | Draft implemented; managed build unverified |
+| Common ABI definitions and generated C/C# constants | Draft implemented; Cosmos.Kernel.Contracts compiled and packed on Windows in the 0.2.3 build |
 | x86-64 syscall entry, register handling and reference dispatcher | Native source and host checks implemented; not activated |
 | ELF64 validation and segment preparation, startup argv/envp | Native reference implementation; host and linked x64/ARM64 fixture validation passed |
-| Live process loader, scheduler ownership, safe IRQ/NMI and syscall activation | In progress; not yet implemented end to end |
+| Native/managed loader bridge and inactive x64 process image | Implemented in source: final-permission segments, zeroed BSS, read-only startup, guarded NX stack, process-owned frame cleanup; native bridge host/cross-compile checks passed; 0.2.3 managed build blocked by two analyzer errors; 0.2.4 repairs supplied, build/guest check pending |
+| Live process loader, scheduler ownership, safe IRQ/NMI and syscall activation | Next: retain prepared images for scheduler-owned activation; not yet implemented end to end |
 | Process spawn/exit/wait, console I/O, memory, filesystem and IPC service integration | Pending live kernel bindings |
 | Independent executable loaded from protected System storage | Pending guest demonstration |
 | C# application NativeAOT runtime and SDK | Pending |
@@ -54,6 +55,8 @@ Kernel -> initialise services -> load System:/Command/Shell.elf
 Shell owns its prompt, command parsing, history and command discovery. A trusted loader resolves executable files on the System drive. Ordinary commands are independently compiled programs; a file that merely invokes a compiled-in command does not meet the goal. The application ABI provides coloured console output and access to operating system services. Test commands remain separately discoverable under `Command/Tests`; ordinary help omits them. Keep the current in-kernel shell as development/recovery tooling until the external Shell works; do not treat the fallback as completion.
 
 CABI must not expose privileged kernel pointers or managed object references. Executable validation, explicit handle rights, per-process memory, bounded buffer validation, safe trap entry and resource cleanup are essential. CABI is not yet frozen or a supported general-purpose runtime. In particular, normal Linux ELF files and standard .NET NativeAOT executables are not automatically compatible.
+
+The temporary administrator diagnostic `cabiimage` prepares an embedded ELF image on real kernel-managed pages and releases it without executing. `cabiimage /Users/example.elf` accepts an existing regular ELF file up to 8 MiB on the Users volume. The initial diagnostic profile allows up to 1,024 mapped pages, including a 16-page stack and one startup page; it accepts only argv[0] and zero inherited handles. These are development limits, not final ABI restrictions. The System partition is not mounted or changed by this diagnostic.
 
 ## Kernel choices
 
@@ -106,7 +109,7 @@ Paths may continue to evolve. Local updater and build scripts are part of the de
 
 ## Testing and evidence
 
-Distinguish host tests, cross-compilation, guest build/link, boot, runtime diagnostic results and end-to-end application conformance. None alone proves the others. The ABI host test runner is `tests/Cosmos.Kernel.Contracts.AbiTests/run_native_tests.sh`; the linked freestanding fixture check is `run_linked_fixtures.sh` in the same directory. They require Bash and a C compiler, plus Clang/LLD for the linked fixtures. The managed contract checks are in `Cosmos.Kernel.Contracts.AbiTests.csproj`. ABI feature flags must not be advertised as live kernel capabilities until the implementation is operational.
+Distinguish host tests, cross-compilation, guest build/link, boot, runtime diagnostic results and end-to-end application conformance. None alone proves the others. The ABI host test runner is `tests/Cosmos.Kernel.Contracts.AbiTests/run_native_tests.sh`; the linked freestanding fixture check is `run_linked_fixtures.sh` in the same directory. They require Bash and a C compiler, plus Clang/LLD for the linked fixtures. The managed contract checks are in `Cosmos.Kernel.Contracts.AbiTests.csproj`. The packaged native bridge is generated from canonical ABI sources by `src/Common/Kernel/Cosmos.Kernel.Contracts/Abi/generate_bootstrap_loader.py`; rerun it after changing those sources. The linked fixture test compiles that generated translation unit for both CPU targets. ABI feature flags must not be advertised as live kernel capabilities until the implementation is operational.
 
 ## Relationship to Cosmos gen3
 

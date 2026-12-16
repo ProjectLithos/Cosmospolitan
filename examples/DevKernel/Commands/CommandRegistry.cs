@@ -28,6 +28,7 @@ internal static class CommandRegistry
         FileCommands.Register(shell);
         LuaCommands.Register(shell);
         TestCommands.Register(shell);
+        CabiImageCommands.Register(shell);
         return shell;
     }
 }
