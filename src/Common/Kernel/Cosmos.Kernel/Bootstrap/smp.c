@@ -1947,6 +1947,8 @@ uint32_t __cosmos_vm_roundtrip013(uint64_t first, uint64_t second, uint64_t a, u
  * Kernel GS remains active. No managed callbacks or scheduling in this window. */
 #if defined(__x86_64__)
 #include "x64_user_entry.h"
+#include "vm134.h"
+#include "vm134_entry.h"
 #include "vm118.h"
 extern void vm118_gate(void),vm118_trap(void);
 extern uint32_t __attribute__((sysv_abi)) vm118_enter(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
@@ -1955,19 +1957,19 @@ extern uint32_t __attribute__((sysv_abi)) vm118_enter(uint64_t,uint64_t,uint64_t
 __asm__(
 ".text\n.global vm118_enter\nvm118_enter:\n"
 "push %rbp; push %rbx; push %r12; push %r13; push %r14; push %r15\n"
-"mov %rsp,8(%rdi); xor %eax,%eax; mov %ss,%ax; mov %rax,(%rdi); mov %rdi,%rsp\n"
+"mov %rsp,8(%rdi); xor %eax,%eax; mov %ss,%ax; mov %rax,(%rdi); mov %rdi,%rsp; mov 24(%rsp),%rax\n"
 "push %rdx; push %r8; pushq $2; push %rsi; push %rcx; iretq\n"
 ".global vm118_trap\nvm118_trap:\n"
 "cld; testb $3,16(%rsp); jz 9f\n"
 "push %rax; push %rbx; push %rcx; push %rdx; push %rsi; push %rdi; push %rbp; push %r8; push %r9\n"
 "push %r10; push %r11; push %r12; push %r13; push %r14; push %r15\n"
-"mov %cr2,%rsi; mov 184(%rsp),%rdi; mov 120(%rsp),%rdx; sub $8,%rsp; call vm118_fault; add $8,%rsp\n"
+"mov %cr2,%rsi; mov 184(%rsp),%rdi; mov 120(%rsp),%rdx; mov 128(%rsp),%rcx; sub $8,%rsp; call vm132_dispatch; add $8,%rsp\n"
 "test %eax,%eax; jz 8f; mov %cr2,%rax; invlpg (%rax)\n"
 "pop %r15; pop %r14; pop %r13; pop %r12; pop %r11; pop %r10; pop %r9; pop %r8; pop %rbp\n"
 "pop %rdi; pop %rsi; pop %rdx; pop %rcx; pop %rbx; pop %rax; add $8,%rsp; iretq\n"
-"8: add $168,%rsp; xor %edx,%edx; jmp 7f\n"
+"8: mov 112(%rsp),%rax; mov %rax,192(%rsp); add $168,%rsp; xor %edx,%edx; jmp 7f\n"
 ".global vm118_gate\nvm118_gate:\n"
-"cld; testb $3,8(%rsp); jz 9f; add $40,%rsp; mov $1,%edx\n"
+"cld; testb $3,8(%rsp); jz 9f; mov %rax,64(%rsp); add $40,%rsp; mov $1,%edx\n"
 "7: pop %rax; mov %ax,%ss; pop %rsp; pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx; pop %rbp; mov %edx,%eax; ret\n"
 "9: cli; hlt; jmp 9b\n");
 extern void ring113_gate(void), ring113_fault(void);
@@ -2051,7 +2053,8 @@ static int ring117_external(uint64_t workspace, uint64_t frame, uint64_t offset)
 }
 
 static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint32_t mode, uint64_t frame,
-                              unsigned filePage,unsigned fileBytes,uint64_t secondFrame)
+                              unsigned filePage,unsigned fileBytes,uint64_t secondFrame,
+                              struct vm132_miss *miss)
 {
     uint64_t old, cr4;
     uint16_t cs,tr,ds,es;
@@ -2059,7 +2062,7 @@ static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint
     __asm__ volatile("mov %%cr3,%0; mov %%cr4,%1":"=r"(old),"=r"(cr4));
     if ((cr4 & ((1ULL<<12)|(1ULL<<17)|(1ULL<<23))) || (old & 4095) ||
         offset<0xffff800000000000ULL || !vm13_frame(phys,52,offset) ||
-        phys+offset+(mode==6?16u:(mode==3 || mode==7 || mode==8)?14u:13u)*4096-1<phys+offset || cpu!=__cosmos_smp_current_logical_cpu_id()) return 41;
+        phys+offset+(mode==19?15u:mode==6?16u:(mode==3 || mode==7 || mode==8)?14u:13u)*4096-1<phys+offset || cpu!=__cosmos_smp_current_logical_cpu_id()) return 41;
     __asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0xc0000080u));
     uint64_t nx=(lo & 2048u) ? (1ULL<<63) : 0;
     uint64_t *root=(uint64_t *)(uintptr_t)(offset+phys);
@@ -2101,11 +2104,40 @@ static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint
                         .pt=root+1536,.capacity=3};
     struct vm125 cow={0};
     struct vm128 file={0};
-    if(mode>=11){
+    struct vm132 stream={0};
+    struct vm134 *context=0;
+    if(mode==19){
+        uint64_t cr0;
+        __asm__ volatile("mov %%cr0,%0":"=r"(cr0));
+        if((cr0&12) || !(cr4&(1ULL<<9))) return 267;
+        if(!nx || (frame && (frame==old || !vm13_frame(frame,52,offset) ||
+           !ring117_external(phys,frame,offset) || (frame>=phys && frame-phys<15*4096)))) return 250;
+        context=(struct vm134 *)(root+13*512);
+        uint64_t *stack=root+14*512;
+        /* Recycle the diagnostic context only after its terminal fault,
+         * with the same process identity and the expected successor. */
+        uint64_t streamTag=secondFrame>>48;
+        if(!frame && !filePage && (streamTag==4 || streamTag==5) &&
+           context->next==VM134_STEPS && context->captured==1 &&
+           context->tag+(1ULL<<48)==secondFrame){
+            *context=(struct vm134){0};
+            for(unsigned i=0;i<512;i++) stack[i]=0;
+        }
+        pager.pt[2]=vm154_stack(secondFrame)?0:(phys+14*4096)|7|nx;
+        if(frame && filePage<VM134_STEPS && !vm135_valid(&context->user,secondFrame,filePage)) return 269;
+        if(!vm134_prepare(context,pager.pt,(uint8_t *)(root+2048)+64,stack,
+                          VM13_ADDR,secondFrame,filePage,frame)) return 250;
+        continuation[2]=(uintptr_t)context;
+    }else if(mode>=11){
         if(!nx) return 81;
         if(frame && (!ring117_external(phys,frame,offset) || frame==old ||
             !vm13_frame(frame,52,offset))) return 73;
-        if(mode==17){
+        if(mode==18){
+            if(!vm132_prepare(&stream,pager.pt,(uint8_t *)(root+2048)+64,
+                VM13_ADDR,frame,filePage,fileBytes)) return 160;
+            pager.stream=&stream;
+            continuation[3]=fileBytes;
+        }else if(mode==17){
             if(!ring117_external(phys,secondFrame,offset) || secondFrame==old ||
                !vm13_frame(secondFrame,52,offset) ||
                !vm131_prepare(&file,pager.pt,(uint8_t *)(root+2048)+64,
@@ -2159,14 +2191,15 @@ static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint
     struct cosmos_return_frame frames[2];
     for(unsigned i=0;i<2;i++)
         if (!cosmos_initial_frame(&frames[i],&selectors,VM13_ADDR+(mode>=6?64:mode>=3?48:mode==2?32:16)*i,VM13_ADDR+12288)) return 59;
+    if(mode==18) frames[1].rip=vm132_ip(VM13_ADDR,filePage);
     /* LTR requires an available descriptor. Only clear busy in the copy
      * so the original TR can be reloaded before switching the GDT back. */
     g[tr+5]&=(uint8_t)~2u;
     struct cosmos_idt_gate *table=(struct cosmos_idt_gate *)(root+3584);
     for(unsigned i=0;i<256;i++) table[i]=((const struct cosmos_idt_gate *)(uintptr_t)id.address)[i];
-    cosmos_set_idt_gate(&table[129],(uintptr_t)(mode>=6?vm118_gate:ring113_gate),cs);
+    cosmos_set_idt_gate(&table[129],(uintptr_t)(mode==19?vm135_gate:mode>=6?vm118_gate:ring113_gate),cs);
     table[129].type_attributes=0xee;
-    cosmos_set_idt_gate(&table[14],(uintptr_t)(mode>=6?vm118_trap:ring113_fault),cs);
+    cosmos_set_idt_gate(&table[14],(uintptr_t)(mode==19?vm134_trap:mode>=6?vm118_trap:ring113_fault),cs);
     struct cosmos_ipi_idtr ng={selectors.limit,(uintptr_t)g}, ni={4095,(uintptr_t)table};
     uint64_t saved_cr2;
     __asm__ volatile("mov %%cr2,%0":"=r"(saved_cr2));
@@ -2176,8 +2209,10 @@ static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint
     for(unsigned i=mode?1u:0u;i<(mode?2u:3u);i++) {
         const struct cosmos_return_frame *f=&frames[i==1];
         /* The synchronous diagnostic holds IF clear across the transition. */
-        uint32_t got=mode>=6?vm118_enter(top,f->cs,f->ss,f->rip,f->rsp):ring113_enter(top,f->cs,f->ss,f->rip,f->rsp);
-        if (got!=((mode==12 || mode==13 || mode==15 || mode==16 || mode==17)?1u:mode>=9?0u:mode==4?3u:(i==1 && mode<3)?2u:1u)) { status=45+i; break; }
+        uint32_t got=mode==19?vm134_enter(top,f->cs,f->ss):mode>=6?vm118_enter(top,f->cs,f->ss,f->rip,f->rsp):ring113_enter(top,f->cs,f->ss,f->rip,f->rsp);
+        if(mode==18){
+            if(got!=(frame && filePage+1==VM132_COUNT)) status=46;
+        }else if (got!=((mode==12 || mode==13 || mode==15 || mode==16 || mode==17 || mode==19)?1u:mode>=9?0u:mode==4?3u:(i==1 && mode<3)?2u:1u)) { status=45+i; break; }
     }
     __asm__ volatile("mov %0,%%cr3; lidt %1; ltr %6; lgdt %2; mov %3,%%cr2; mov %4,%%ds; mov %5,%%es"
         ::"r"(old),"m"(id),"m"(gd),"r"(saved_cr2),"r"(ds),"r"(es),"r"(tr):"memory");
@@ -2200,6 +2235,20 @@ static uint32_t ring113_local(uint64_t phys, uint32_t cpu, uint64_t offset, uint
         return 48;
     }
     if (root[2048]%256!=0x6a || root[3071]!=(mode?0u:42u)) return 49;
+    if(mode==19){
+        uint32_t ticket=vm134_finish(context,pager.pt,filePage,frame,status);
+        if(miss && (ticket>>24)==0x34){
+            miss->address=context->fault_address;
+            miss->error=context->fault_error;
+            miss->ip=context->ip;
+        }
+        return ticket;
+    }
+    if(mode==18){
+        uint32_t ticket=vm132_finish(&stream,pager.pt,status,continuation[3]);
+        if(miss && (ticket>>24)==0x32 && stream.missed) *miss=stream.fault;
+        return ticket;
+    }
     if(mode==17) return vm131_finish(&file,pager.pt,status);
     if(mode>=11) return vm128_finish(&file,pager.pt,status);
     if(mode>=7){
@@ -2413,7 +2462,7 @@ uint32_t __cosmos_ring113(uint64_t phys, uint32_t cpu)
 #if defined(__x86_64__)
     uint64_t offset=__get_limine_hhdm_offset(), flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,0,0,0,0,0);
+    uint32_t result=ring113_local(phys,cpu,offset,0,0,0,0,0,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else
@@ -2421,18 +2470,80 @@ uint32_t __cosmos_ring113(uint64_t phys, uint32_t cpu)
 #endif
 }
 
+/* Export a validated trap only after the kernel root and IDT are restored.
+ * The full record is cleared for terminal returns and rejected continuations. */
+uint32_t __cosmos_mapped146(uint64_t phys,uint32_t cpu,uint64_t frame,
+                            uint32_t step,uint32_t sum,uint64_t *address,
+                            uint64_t *error,uint64_t *ip)
+{
+    if(!address || !error || !ip) return 230;
+    *address=0;
+    *error=0;
+    *ip=0;
+#if defined(__x86_64__)
+    struct vm132_miss miss={0};
+    uint64_t offset=__get_limine_hhdm_offset(),flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=ring113_local(phys,cpu,offset,18,frame,step,sum,0,&miss);
+    *address=miss.address;
+    *error=miss.error;
+    *ip=miss.ip;
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)cpu; (void)frame; (void)step; (void)sum;
+    return 2;
+#endif
+}
+
 uint32_t __cosmos_file128(uint64_t phys,uint32_t cpu,uint32_t mode,uint64_t frame,
                            uint32_t page,uint32_t bytes)
 {
 #if defined(__x86_64__)
-    if(mode<11 || mode>16) return 160;
+    if(mode<11 || mode==17 || mode>18) return 160;
     uint64_t offset=__get_limine_hhdm_offset(),flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,mode,frame,page,bytes,0);
+    uint32_t result=ring113_local(phys,cpu,offset,mode,frame,page,bytes,0,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else
     (void)phys; (void)cpu; (void)mode; (void)frame; (void)page; (void)bytes;
+    return 2;
+#endif
+}
+
+uint32_t __cosmos_context148(uint64_t phys,uint32_t cpu,uint64_t frame,
+                             uint32_t step,uint64_t tag,uint64_t *address,
+                             uint64_t *error,uint64_t *ip)
+{
+    if(!address || !error || !ip) return 251;
+    *address=*error=*ip=0;
+#if defined(__x86_64__)
+    struct vm132_miss miss={0};
+    uint64_t offset=__get_limine_hhdm_offset(),flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=ring113_local(phys,cpu,offset,19,frame,step,0,tag,&miss);
+    *address=miss.address;
+    *error=miss.error;
+    *ip=miss.ip;
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)cpu; (void)frame; (void)step; (void)tag;
+    return 2;
+#endif
+}
+
+uint32_t __cosmos_context134(uint64_t phys,uint32_t cpu,uint64_t frame,unsigned step,uint64_t tag)
+{
+#if defined(__x86_64__)
+    uint64_t offset=__get_limine_hhdm_offset(),flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    uint32_t result=ring113_local(phys,cpu,offset,19,frame,step,0,tag,0);
+    if(flags&512u) __asm__ volatile("sti":::"memory");
+    return result;
+#else
+    (void)phys; (void)cpu; (void)frame; (void)step; (void)tag;
     return 2;
 #endif
 }
@@ -2442,7 +2553,7 @@ uint32_t __cosmos_pair131(uint64_t phys,uint32_t cpu,uint64_t left,uint64_t righ
 #if defined(__x86_64__)
     uint64_t offset=__get_limine_hhdm_offset(),flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,17,left,0,0,right);
+    uint32_t result=ring113_local(phys,cpu,offset,17,left,0,0,right,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else
@@ -2457,7 +2568,7 @@ uint32_t __cosmos_cow125(uint64_t phys,uint32_t cpu,uint32_t mode,uint64_t sourc
     if(mode<7 || mode>10) return 62;
     uint64_t offset=__get_limine_hhdm_offset(),flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,mode,source,0,0,0);
+    uint32_t result=ring113_local(phys,cpu,offset,mode,source,0,0,0,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else
@@ -2471,7 +2582,7 @@ uint32_t __cosmos_fault115(uint64_t phys, uint32_t cpu, uint32_t mode)
     if (mode!=1 && mode!=2 && mode!=3 && mode!=6) return 62;
     uint64_t offset=__get_limine_hhdm_offset(),flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,mode,0,0,0,0);
+    uint32_t result=ring113_local(phys,cpu,offset,mode,0,0,0,0,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else
@@ -2486,7 +2597,7 @@ uint32_t __cosmos_demand117(uint64_t phys, uint32_t cpu, uint64_t frame)
 #if defined(__x86_64__)
     uint64_t offset=__get_limine_hhdm_offset(),flags;
     __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
-    uint32_t result=ring113_local(phys,cpu,offset,frame?5u:4u,frame,0,0,0);
+    uint32_t result=ring113_local(phys,cpu,offset,frame?5u:4u,frame,0,0,0,0);
     if(flags&512u) __asm__ volatile("sti":::"memory");
     return result;
 #else

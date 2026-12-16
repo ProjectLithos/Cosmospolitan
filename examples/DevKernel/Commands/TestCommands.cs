@@ -139,6 +139,19 @@ internal static class TestCommands
         new("procreg", GroupKernel, "Concurrent processes, event replies, PID and ownership checks", ProcessRegistryTest, extended: true),
         new("proclife", GroupKernel, "Process IDs, shared pages and last-thread cleanup", ProcessLifetimeTest, extended: true),
         new("ipiboot", GroupKernel, "Read kernel IPI startup and current readiness", InterruptBootTest, extended: true),
+        new("vmmap", GroupKernel, "Explicit only, shared views, forks, protection and rollback", MappingTest, extended: true),
+        new("vmmapall", GroupKernel, "Explicit only, application mapping on every scheduler CPU", MappingAllTest, extended: true),
+        new("vmmapsoak", GroupKernel, "Explicit only, eight file mapping lifecycles", MappingSoak, extended: true),
+        new("vmtier", GroupKernel, "Explicit only, compressed paging and disk spill with SIMD", TierTest, extended: true),
+        new("vmtierall", GroupKernel, "Explicit only, tiered paging on each online CPU", TierAllTest, extended: true),
+        new("vmtiersoak", GroupKernel, "Explicit only, eight compression and spill cycles", TierSoak, extended: true),
+        new("vmcontext", GroupKernel, "Explicit only, two independently suspended processes", ContextTest, extended: true),
+        new("vmcontextall", GroupKernel, "Explicit only, context pairs across all online CPUs", ContextAllTest, extended: true),
+        new("vmcontextsoak", GroupKernel, "Explicit only, eight rotating all-CPU context sweeps", ContextSoak, extended: true),
+        new("vmresumeall", GroupKernel, "Explicit only, guest stream on every online CPU", ResumeAllTest, extended: true),
+        new("vmresume", GroupKernel, "Explicit only, count guest misses and write faults", ResumeTest, extended: true),
+        new("vmresumesoak", GroupKernel, "Explicit only, eight demand streams", ResumeSoak, extended: true),
+        new("vmcomplete", GroupKernel, "Explicit only, full VM suite, process contexts and sixteen storage workers", CompleteMemoryTest, extended: true),
         new("vmbudget", GroupKernel, "Explicit only, shared frame pressure and sparse swap", BudgetTest, extended: true),
         new("vmmarathon", GroupKernel, "Explicit only, four passes through all five storage workloads", MemoryMarathon, extended: true),
         new("vmviews", GroupKernel, "Explicit only, shared views, private copies and fault restart", ViewTest, extended: true),
@@ -205,6 +218,7 @@ internal static class TestCommands
 
     public static void Register(CommandShell shell)
     {
+        MappedFileCommands.Register(shell);
         shell.Register(Category,
             new ShellCommand
             {
@@ -218,6 +232,19 @@ internal static class TestCommands
                 Execute = static (context, args) =>
                 {
                     if (!context.IsAdministrator && (string.Equals(args[0], "ring3", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmmap", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmmapall", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmmapsoak", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmtier", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmtierall", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmtiersoak", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmcontext", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmcontextall", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmcontextsoak", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmresumeall", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmresume", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmresumesoak", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[0], "vmcomplete", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(args[0], "vmbudget", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(args[0], "vmmarathon", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(args[0], "vmviews", StringComparison.OrdinalIgnoreCase) ||
@@ -379,7 +406,7 @@ internal static class TestCommands
                 {
                     if (item.Name != title) { continue; }
                 }
-                else if (item.Name == "ring3" || item.Name == "faultlife" || item.Name == "demandpage" || item.Name == "vmbudget" || item.Name == "vmmarathon" || item.Name == "vmviews" || item.Name == "vmstorage" || item.Name == "vmcache" || item.Name == "vmswap" || item.Name == "vmpagersoak" || item.Name == "vmfile" || item.Name == "vmfilesoak" || item.Name == "vmstats" || item.Name == "vmleases" || item.Name == "vmpressure" || item.Name == "vmfull" || item.Name == "ipiboot" || item.Name == "vmall" || item.Name == "vmsoak" || item.Name == "vmshared" || item.Name == "vmpool" || item.Name == "vmcow" || item.Name == "vmcowsoak" || item.Name == "vmregions" || item.Name == "demandalloc" || (group is not null && !string.Equals(item.Group, group, StringComparison.OrdinalIgnoreCase))
+                else if (item.Name == "ring3" || item.Name == "faultlife" || item.Name == "demandpage" || item.Name == "vmmap" || item.Name == "vmmapall" || item.Name == "vmmapsoak" || item.Name == "vmtier" || item.Name == "vmtierall" || item.Name == "vmtiersoak" || item.Name == "vmcontext" || item.Name == "vmcontextall" || item.Name == "vmcontextsoak" || item.Name == "vmresumeall" || item.Name == "vmresume" || item.Name == "vmresumesoak" || item.Name == "vmcomplete" || item.Name == "vmbudget" || item.Name == "vmmarathon" || item.Name == "vmviews" || item.Name == "vmstorage" || item.Name == "vmcache" || item.Name == "vmswap" || item.Name == "vmpagersoak" || item.Name == "vmfile" || item.Name == "vmfilesoak" || item.Name == "vmstats" || item.Name == "vmleases" || item.Name == "vmpressure" || item.Name == "vmfull" || item.Name == "ipiboot" || item.Name == "vmall" || item.Name == "vmsoak" || item.Name == "vmshared" || item.Name == "vmpool" || item.Name == "vmcow" || item.Name == "vmcowsoak" || item.Name == "vmregions" || item.Name == "demandalloc" || (group is not null && !string.Equals(item.Group, group, StringComparison.OrdinalIgnoreCase))
                     || (!full && item.Extended))
                 {
                     continue;
@@ -902,6 +929,149 @@ internal static class TestCommands
 
     private static Result FilePageSoak() => RunFilePages(4);
 
+    private static Result MappingTest() => RunFilePages(1, 13);
+
+    private static Result MappingSoak() => RunFilePages(8, 13);
+
+    private static Result MappingAllTest()
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        if (count == 0 || count > 64 || count != SmpHardwareDiagnostics.DiscoveredCount ||
+            count != SmpHardwareDiagnostics.OnlineCount)
+        {
+            return Result.Fail("mapping test requires consistent CPU counts");
+        }
+
+        return RunFilePages((int)count, 14);
+    }
+
+    private static Result TierTest() => RunFilePages(1, 11);
+
+    private static Result TierSoak() => RunFilePages(8, 11);
+
+    private static Result TierAllTest()
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        if (count == 0 || count > 64 || count != SmpHardwareDiagnostics.DiscoveredCount ||
+            count != SmpHardwareDiagnostics.OnlineCount)
+        {
+            return Result.Fail("tier test requires consistent CPU counts");
+        }
+
+        return RunFilePages((int)count, 12);
+    }
+
+    private static Result ContextTest() => RunContextPairs(1, false);
+
+    private static Result ContextAllTest() => RunContextPairs(1, true);
+
+    private static Result ContextSoak() => RunContextPairs(8, true);
+
+    private static Result RunContextPairs(int rounds, bool sweep)
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        if (count == 0 || count > 64 || count != SmpHardwareDiagnostics.DiscoveredCount ||
+            count != SmpHardwareDiagnostics.OnlineCount)
+        {
+            return Result.Fail("context test requires consistent online CPU counts");
+        }
+
+        uint pairs = sweep ? (count + 1) / 2 : 1u;
+        int updates = 0;
+        for (int round = 0; round < rounds; round++)
+        {
+            for (uint pair = 0; pair < pairs; pair++)
+            {
+                uint first = (pair * 2 + (uint)round) % count;
+                uint second = (first + 1) % count;
+                uint status = MemoryDiagnostics.TestContextPair(first, second, out ulong left, out ulong right,
+                    out int completed);
+                WriteLine("[VMCONTEXT] round " + (round + 1) + "/" + rounds + " CPUs " + first
+                    + "/" + second + " PIDs " + left + "/" + right + " updates " + completed + " status " + status);
+                if (status != 1)
+                {
+                    return status switch
+                    {
+                        92 => Result.Fail("worker migration failed"),
+                        134 => Result.Fail("unexpected context owner CPU"),
+                        250 => Result.Fail("invalid saved context, frame or identity"),
+                        251 => Result.Fail("integer, x87, XMM, stack, page or fault state mismatch"),
+                        252 => Result.Fail("context pager setup failed"),
+                        253 => Result.Fail("unexpected continuation"),
+                        254 => Result.Fail("working set change or process rendezvous failed"),
+                        255 => Result.Fail("worker cancelled or CPU changed"),
+                        256 => Result.Fail("context page allocation failed"),
+                        257 => Result.Fail("fresh page contained stale data"),
+                        258 => Result.Fail("restored page mismatch"),
+                        259 => Result.Fail("user write or lease return failed"),
+                        260 => Result.Fail("terminal fault or final rendezvous failed"),
+                        261 => Result.Fail("final compressed page comparison failed"),
+                        262 => Result.Fail("compressed writeback accounting failed"),
+                        263 => Result.Fail("frame limit or process cleanup mismatch"),
+                        264 => Result.Fail("context pair timed out"),
+                        265 => Result.Fail("duplicate PID or incomplete execution"),
+                        267 => Result.Fail("CPU floating-point or SSE context unavailable"),
+                        268 => Result.Fail("x87, MXCSR or XMM state changed on guest exit"),
+                        269 => Result.Fail("saved floating-point state changed before restart"),
+                        266 => Result.Fail("dense page refusal or retry lost data"),
+                        _ => Result.Fail("context status " + status),
+                    };
+                }
+
+                updates += completed;
+            }
+        }
+
+        if (count != SchedulerDiagnostics.CpuCount || count != SmpHardwareDiagnostics.DiscoveredCount ||
+            count != SmpHardwareDiagnostics.OnlineCount)
+        {
+            return Result.Fail("CPU topology changed during context sweep");
+        }
+
+        return Result.Pass(updates + " verified integer, x87 and SIMD updates across " + (updates / 32) + " processes");
+    }
+
+    private static Result ResumeAllTest()
+    {
+        uint count = SchedulerDiagnostics.CpuCount;
+        if (count == 0 || count > int.MaxValue || count != SmpHardwareDiagnostics.DiscoveredCount ||
+            count != SmpHardwareDiagnostics.OnlineCount)
+        {
+            return Result.Fail("scheduler, discovery and online counts must agree");
+        }
+
+        return RunFilePages((int)count, 10);
+    }
+
+    private static Result ResumeTest() => RunFilePages(1, 8);
+
+    private static Result ResumeSoak() => RunFilePages(8, 8);
+
+    private static Result CompleteMemoryTest()
+    {
+        Result core = FullMemoryTest();
+        if (core.State != Status.Pass)
+        {
+            return core;
+        }
+
+        WriteLine("[VMCOMPLETE] " + core.Detail);
+        Result contexts = ContextAllTest();
+        if (contexts.State != Status.Pass)
+        {
+            return contexts;
+        }
+
+        WriteLine("[VMCOMPLETE] " + contexts.Detail);
+        Result storage = RunFilePages(16, 9);
+        if (storage.State != Status.Pass)
+        {
+            return storage;
+        }
+
+        return Result.Pass("22 VM checks, all-CPU context sweep and 16 storage workers including two guest demand streams");
+    }
+
     private static Result BudgetTest() => RunFilePages(1, 6);
 
     private static Result MemoryMarathon() => RunFilePages(20, 7);
@@ -923,8 +1093,11 @@ internal static class TestCommands
             return Result.Skip("Users volume is not mounted");
         }
 
+        long missing = 0;
+        long upgrades = 0;
         for (int cycle = 1; cycle <= cycles; cycle++)
         {
+            uint target = (uint)(cycle - 1);
             int kind = workload switch
             {
                 3 => 1 + (cycle - 1) % 2,
@@ -932,19 +1105,36 @@ internal static class TestCommands
                 5 => (cycle - 1) % 4,
                 6 => 4,
                 7 => (cycle - 1) % 5,
+                8 => 5,
+                9 => (cycle - 1) % 8,
+                13 => 7,
+                14 => 7,
+                11 => 6,
+                12 => 6,
+                10 => 5,
                 _ => workload,
             };
-            string path = kind == 4 ? "Users:/VM131.TMP" : kind == 0 ? "Users:/VM128.TMP" : kind == 3 ? "Users:/VM130.TMP" : "Users:/VM129.TMP";
-            string label = kind == 4 ? "[VMBUDGET]" : kind == 0 ? "[VMFILE]" : kind == 1 ? "[VMCACHE]" : kind == 2 ? "[VMSWAP]" : "[VMVIEWS]";
+            string path = kind == 7 ? "Users:/VM136.TMP" : kind == 6 ? "Users:/VM135.TMP" : kind == 5 ? "Users:/VM132.TMP" : kind == 4 ? "Users:/VM131.TMP" : kind == 0 ? "Users:/VM128.TMP" : kind == 3 ? "Users:/VM130.TMP" : "Users:/VM129.TMP";
+            string label = workload == 14 ? "[VMMAP CPU " + target + "]" : kind == 7 ? "[VMMAP]" : workload == 12 ? "[VMTIER CPU " + target + "]" : kind == 6 ? "[VMTIER]" : workload == 10 ? "[VMRESUME CPU " + target + "]" : kind == 5 ? "[VMRESUME]" : kind == 4 ? "[VMBUDGET]" : kind == 0 ? "[VMFILE]" : kind == 1 ? "[VMCACHE]" : kind == 2 ? "[VMSWAP]" : "[VMVIEWS]";
             uint status = 9;
             ulong pid = 0;
             int reads = 0;
             int writes = 0;
+            int fileWrites = 0;
+            int fileMerged = 0;
+            int swapWrites = 0;
+            int swapMerged = 0;
             Thread worker = new(() =>
             {
                 try
                 {
                     status = kind == 0 ? MemoryDiagnostics.TestFilePages(out pid, out reads, out writes)
+                        : kind == 7 ? MemoryDiagnostics.TestFileMapping(workload == 14 ? target : uint.MaxValue,
+                            out pid, out reads, out writes)
+                        : kind == 6 ? MemoryDiagnostics.TestTieredPages(workload == 12 ? target : uint.MaxValue,
+                            out pid, out reads, out writes)
+                        : kind == 5 ? MemoryDiagnostics.TestResumeAccounting(workload == 10 ? target : uint.MaxValue,
+                            out pid, out reads, out writes, out fileWrites, out fileMerged, out swapWrites, out swapMerged)
                         : kind == 4 ? MemoryDiagnostics.TestWorkingSet(out pid, out reads, out writes)
                         : kind == 3 ? MemoryDiagnostics.TestMappedViews(out pid, out reads, out writes)
                         : MemoryDiagnostics.TestPager(kind == 2, out pid, out reads, out writes);
@@ -960,8 +1150,15 @@ internal static class TestCommands
                 return Result.Fail("file worker timed out, check " + path + " after it exits");
             }
 
-            WriteLine(label + " cycle " + cycle + "/" + cycles + " PID " + pid + " loads " + reads
-                + " writebacks " + writes + " status " + status);
+            if (kind == 5)
+            {
+                WriteLine(label + " file writebacks " + fileWrites + " merged " + fileMerged
+                    + " swap saves " + swapWrites + " merged " + swapMerged);
+            }
+
+            WriteLine(label + " cycle " + cycle + "/" + cycles + " PID " + pid
+                + (kind == 7 ? " COW splits " : kind == 6 ? " compressed saves " : kind == 5 ? " guest missing-page faults " : " loads ") + reads
+                + (kind == 7 ? " rollbacks " : kind == 6 ? " disk saves " : kind == 5 ? " guest write faults " : " writebacks ") + writes + " status " + status);
             if (status != 1)
             {
                 return status switch
@@ -1024,15 +1221,109 @@ internal static class TestCommands
                     225 => Result.Fail("swap extent clearing"),
                     226 => Result.Fail("budget accounting"),
                     229 => Result.Fail("cross-page instruction or reload mismatch"),
+                    230 => Result.Fail("guest fault state or page flags invalid"),
+                    231 => Result.Fail("stream admission or dirty permission"),
+                    232 => Result.Fail("missing or unexpected guest fault request"),
+                    233 => Result.Fail("stream budget change failed"),
+                    234 => Result.Fail("short read published an incomplete frame or failed injection"),
+                    235 => Result.Fail("stream page-in failed"),
+                    236 => Result.Fail("page contents before restart"),
+                    237 => Result.Fail("guest restart, instruction position or accumulator mismatch"),
+                    238 => Result.Fail("repeated, skipped or unexpected write"),
+                    239 => Result.Fail("dirty accounting failed"),
+                    240 => Result.Fail("stream pin release failed"),
+                    241 => Result.Fail("stream fault totals incomplete"),
+                    245 => Result.Fail("resident frames remain or group close failed"),
+                    246 => Result.Fail("file writes and merged commits do not reconcile"),
+                    247 => Result.Fail("anonymous writes, merged commits or swap saves disagree"),
+                    248 => Result.Fail("swap occupancy, replacements or reloads disagree"),
+                    242 => Result.Fail("stream swap clearing failed"),
+                    243 => Result.Fail("stream process accounting mismatch"),
+                    244 => Result.Fail("guest stream CPU identity changed"),
+                    250 => Result.Fail("context or frame admission failed"),
+                    251 => Result.Fail("register, x87, XMM, page or stack state mismatch"),
+                    267 => Result.Fail("CPU floating-point or SSE context unavailable"),
+                    268 => Result.Fail("x87, MXCSR or XMM state changed on guest exit"),
+                    269 => Result.Fail("saved floating-point state changed before restart"),
+                    270 => Result.Fail("tier setup or frame budget failed"),
+                    271 => Result.Fail("unexpected tier continuation"),
+                    272 => Result.Fail("tier working set resize failed"),
+                    273 => Result.Fail("tier page-in failed"),
+                    274 => Result.Fail("backing version mismatch"),
+                    275 => Result.Fail("tier update or unpin failed"),
+                    276 => Result.Fail("failed spill did not preserve compressed copy"),
+                    277 => Result.Fail("failed replacement did not preserve disk copy"),
+                    278 => Result.Fail("tier occupancy or drain mismatch"),
+                    279 => Result.Fail("tier transition totals or terminal fault mismatch"),
+                    280 => Result.Fail("reverse-order tier verification failed"),
+                    281 => Result.Fail("zero-page reclamation failed"),
+                    282 => Result.Fail("stale contents after zeroing"),
+                    283 => Result.Fail("tier close or save count failed"),
+                    284 => Result.Fail("tier scratch clearing failed"),
+                    285 => Result.Fail("tier CPU or account balance changed"),
+                    286 => Result.Fail("damaged page accepted or failed read leaked a frame"),
+                    290 => Result.Fail("mapping CPU or quota"),
+                    291 => Result.Fail("mapping admission or permission escalation"),
+                    292 => Result.Fail("cross-page write or bounds"),
+                    293 => Result.Fail("alias visibility or snapshot isolation"),
+                    294 => Result.Fail("fork copied pages prematurely or write failed"),
+                    295 => Result.Fail("quota rollback or reference accounting"),
+                    296 => Result.Fail("read-only denial or writable hardware split"),
+                    297 => Result.Fail("partial final page access"),
+                    298 => Result.Fail("post-eviction data or split count"),
+                    299 => Result.Fail("unmap, revert or shared lifetime"),
+                    300 => Result.Fail("stale handle or surviving alias"),
+                    301 => Result.Fail("concurrent retirement or lease lifetime"),
+                    302 => Result.Fail("mapping cleanup or frame peak"),
+                    303 => Result.Fail("application mapping seed failed"),
+                    304 => Result.Fail("snapshot sharing or initial accounting"),
+                    305 => Result.Fail("two-writer isolation check or timeout"),
+                    306 => Result.Fail("original view changed or page copies disagree"),
+                    307 => Result.Fail("writer cleanup left private frames"),
+                    308 => Result.Fail("public file session or source comparison"),
                     _ => Result.Fail("file mapping status " + status),
                 };
             }
 
-            if (pid == 0 || (kind == 4 ? reads < 24 || writes != 18 : kind == 3 ? reads < 36 || writes < 18 :
+            if (pid == 0 || (kind == 7 ? reads != 2 || writes != 1 : kind == 6 ? reads != 8 || writes != 24 : kind == 5 ? reads != 72 || writes != 64 : kind == 4 ? reads < 24 || writes != 18 : kind == 3 ? reads < 36 || writes < 18 :
                 reads != (kind == 0 ? 8 : kind == 1 ? 18 : 17) || writes != (kind == 0 ? 2 : kind == 1 ? 9 : 8)))
             {
                 return Result.Fail("incomplete file mapping cycle");
             }
+
+            if (kind == 5)
+            {
+                missing += reads;
+                upgrades += writes;
+            }
+        }
+
+        if ((workload == 10 || workload == 12 || workload == 14) && (SchedulerDiagnostics.CpuCount != (uint)cycles ||
+            SmpHardwareDiagnostics.OnlineCount != (uint)cycles ||
+            SmpHardwareDiagnostics.DiscoveredCount != (uint)cycles))
+        {
+            return Result.Fail("CPU topology changed during guest stream sweep");
+        }
+
+        if (workload == 13 || workload == 14)
+        {
+            return Result.Pass("shared edits, private snapshots, rollback and cleanup across " + cycles + " cycles");
+        }
+
+        if (workload == 11 || workload == 12)
+        {
+            return Result.Pass("verified compressed and disk-backed versions, recovery and clearing across " + cycles + " cycles");
+        }
+
+        if (workload == 8 || workload == 10)
+        {
+            return Result.Pass("guest missing-page faults " + missing + ", write faults "
+                + upgrades + ", verified faults " + (missing + upgrades));
+        }
+
+        if (workload == 9)
+        {
+            return Result.Pass("sixteen storage workers completed");
         }
 
         if (workload == 6 || workload == 7)

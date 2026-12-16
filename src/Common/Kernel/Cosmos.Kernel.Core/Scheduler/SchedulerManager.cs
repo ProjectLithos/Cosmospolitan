@@ -104,7 +104,11 @@ public static class SchedulerManager
 
     private static void FinishProcess(ProcessRecord process)
     {
-        process.Account.Close();
+        process.Account.Close(process, CompleteProcessExit);
+    }
+
+    private static void CompleteProcessExit(ProcessRecord process)
+    {
         using (s_globalLock.AcquireIrqSafe())
         {
             if (process.Id != 0 && s_processes[process.Index] == process)
@@ -119,6 +123,18 @@ public static class SchedulerManager
     }
 
     internal static int ProcessCapacity => s_processes?.Length ?? 0;
+
+    internal static ProcessRecord? CurrentMemoryOwner()
+    {
+        using (s_globalLock.AcquireIrqSafe())
+        {
+            SchedulerThread? thread = CurrentCpuState?.CurrentThread;
+            if (thread == null || thread.AddressSlotPlusOne == 0) { return null; }
+            int index = thread.AddressSlotPlusOne - 1;
+            ref RootBinding binding = ref s_roots[index];
+            return binding.Owner == thread ? binding.Process : null;
+        }
+    }
 
     internal static ProcessRecord? FindProcess(ulong pid)
     {

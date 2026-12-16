@@ -38,7 +38,7 @@ internal sealed class ResidentBudget
         }
     }
 
-    internal ProcessPager? Open(FilePageStore store, int capacity, bool writable)
+    internal ProcessPager? Open(PageBacking store, int capacity, bool writable)
     {
         if (!_closed && capacity > 0)
         {

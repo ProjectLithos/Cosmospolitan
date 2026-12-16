@@ -36,71 +36,16 @@ internal static unsafe partial class GarbageCollector
             {
                 // "Whether we should be using Server GC"
                 ["gcServer"] = false,
-                // Whether we should be using Concurrent GC
+                // "Whether we should be using Concurrent GC"
                 ["gcConcurrent"] = false,
                 // When set we put the segments that should be deleted on a standby list (instead of
                 // releasing them back to the OS) which will be considered to satisfy new segment requests
-                // (note that the same thing can be specified via API which is the supported way)
+                // (note that this is the supported configuration path)
                 ["GCRetainVM"] = false,
-                // If set, do not affinitize server GC threads
-                ["GCNoAffinitize"] = false,
-                // Enables CPU groups in the GC
                 ["GCCpuGroup"] = false,
-                // Enables using Large Pages in the GC
                 ["GCLargePages"] = false,
-                // Specifies the size that will make objects go on LOH
-                //["GCLOHThreshold"] = 0,
-                // Specifies the number of server GC heaps
-                //["GCHeapCount"] = 0,
-                // Specifies the max number of server GC heaps to adjust to
-                //["GCMaxHeapCount"] = 0,
-                // Specifies processor mask for Server GC threads
-                //["GCHeapAffinitizeMask"] = 0,
-                // Specifies list of processors for Server GC threads. The format is a comma separated list of
-                // processor numbers or ranges of processor numbers. Format need to be specified in the doc.
-                //["GCHeapAffinitizeRanges"] = "",
-                // The percent for GC to consider as high memory
-                //["GCHighMemPercent"] = 0,
-                // Specifies the largest gen0 allocation budget
-                //["GCGen0MaxBudget"] = 0,
-                // Specifies a hard limit for the GC heap
-                //["GCHeapHardLimit"] = 0,
-                // Specifies the GC heap usage as a percentage of the total memory
-                //["GCHeapHardLimitPercent"] = 0,
-                // Specifies the range for the GC heap
-                //["GCRegionRange"] = 0,
-                // Specifies the size for a basic GC region
-                //["GCRegionSize"] = 0,
-                // UOH allocation during a BGC waits till end of BGC after UOH increases by this percent
-                //["UOHWaitBGCSizeIncPercent"] = -1,
-                // Specifies a hard limit for the GC heap SOH
-                //["GCHeapHardLimitSOH"] = 0,
-                // Specifies a hard limit for the GC heap LOH
-                //["GCHeapHardLimitLOH"] = 0,
-                // Specifies a hard limit for the GC heap POH
-                //["GCHeapHardLimitPOH"] = 0,
-                // Specifies the GC heap SOH usage as a percentage of the total memory
-                //["GCHeapHardLimitSOHPercent"] = 0,
-                // Specifies the GC heap LOH usage as a percentage of the total memory
-                //["GCHeapHardLimitLOHPercent"] = 0,
-                // Specifies the GC heap POH usage as a percentage of the total memory
-                //["GCHeapHardLimitPOHPercent"] = 0,
-                // Specifies how hard GC should try to conserve memory - values 0-9
-                //["GCConserveMemory"] = 0,
-                // Specifies the name of the standalone GC implementation.
                 ["GCName"] = "OrionGC",
-                // Specifies the path of the standalone GC implementation.
                 ["GCPath"] = "",
-                // Enable the GC to dynamically adapt to application sizes.
-                //["GCDynamicAdaptationMode"] = 1,
-                // Specifies the target tcp for DATAS
-                //["GCDTargetTCP"] = 0,
-                // Specifies the percentage of the default growth factor
-                //["GCDGen0GrowthPercent"] = 0,
-                // Specifies the minimum growth factor in permil
-                //["GCDGen0GrowthMinFactor"] = 0,
-                // Specifies the maximum growth factor in permil
-                //["GCDGen0GrowthMaxFactor"] = 0,
             };
         }
     }
@@ -274,29 +219,11 @@ internal static unsafe partial class GarbageCollector
             }
         }
 
-        // Check page-based heaps (small/medium/large/SMT)
-        byte* ramStart = PageAllocator.RamStart;
-        if (p >= ramStart && p < ramStart + PageAllocator.RamSize)
-        {
-            ulong pageIdx = (ulong)(p - ramStart) / PageAllocator.PageSize;
-            if (pageIdx < PageAllocator.TotalPageCount)
-            {
-                PageType type = PageAllocator.GetPageType(ramStart + pageIdx * PageAllocator.PageSize);
-                switch (type)
-                {
-                    case PageType.HeapSmall:
-                    case PageType.HeapMedium:
-                    case PageType.HeapLarge:
-                    case PageType.SMT:
-                        return 0;
-                    default:
-                        break;
-                }
-            }
-        }
-
-        // Not recognized as managed generation (example: if it's frozen)
-        return int.MaxValue;
+        // The page allocator resolves the address across every physical
+        // arena, rather than treating RamStart/RamSize as the whole heap.
+        PageType type = PageAllocator.GetPageType(p);
+        return type is PageType.HeapSmall or PageType.HeapMedium or PageType.HeapLarge or PageType.SMT
+            ? 0 : int.MaxValue;
     }
 
     public static ulong GetLastGenSizeBefore(int gen)
@@ -350,18 +277,7 @@ internal static unsafe partial class GarbageCollector
     /// <summary>
     /// Computes every heap-wide metric from the current state of the GC, parsing the
     /// segments, the free lists and the handle store at call time.
-    /// <para>
-    /// This is a live reading, not a snapshot unlike <see cref="GC.GetGCMemoryInfo()"/>.
-    /// Use it for memory monitor or a diagnostic dump.
-    /// </para>
     /// </summary>
-    /// <remarks>
-    /// Best-effort: these are the closest equivalents this collector can offer to the metrics
-    /// the runtime GC reports.
-    /// </remarks>
-    /// <seealso cref="GetLastGCMemoryInfo">
-    /// Use <see cref="GetLastGCMemoryInfo"/> in the general case, this method is specialized.
-    /// </seealso>
     public static SimpleMemoryInfo GetSimpleMemoryInfo()
     {
         SimpleMemoryInfo info = default;
@@ -378,27 +294,12 @@ internal static unsafe partial class GarbageCollector
         info.PromotedBytes = GetPromotedBytes();
         info.CollectionIndex = GetCollectionIndex();
         info.CondemnedGeneration = GetCondemnedGeneration();
-
         return info;
     }
 
     /// <summary>
-    /// Returns the heap-wide metrics took at the end of the last collection.
-    /// Equivalent to <see cref="GC.GetGCMemoryInfo()"/>.
-    /// <para>
-    /// These are the values <see cref="GC.GetGCMemoryInfo()"/> reports.
-    /// It follow what the BCL promises for every member of <see cref="GCMemoryInfo"/>.
-    /// All fields are zero until the first collection.
-    /// </para>
+    /// Returns the heap-wide metrics taken at the end of the last collection.
     /// </summary>
-    /// <remarks>
-    /// Best-effort: these are the closest equivalents this collector can offer to the metrics
-    /// the runtime GC reports.
-    /// </remarks>
-    /// <seealso cref="GetSimpleMemoryInfo">
-    /// Call <see cref="GetSimpleMemoryInfo"/> instead to recompute the same metrics from
-    /// the live state of the heap.
-    /// </seealso>
     public static SimpleMemoryInfo GetLastGCMemoryInfo()
     {
         return s_lastGCMemoryInfo;
@@ -414,7 +315,6 @@ internal static unsafe partial class GarbageCollector
             return 0;
         }
 
-        // percent = duration / interval * 100
         long percent = (s_lastGCDurationTicks * 100) / s_lastGCIntervalTicks;
         if (percent > 100)
         {
@@ -449,19 +349,11 @@ internal static unsafe partial class GarbageCollector
         return used;
     }
 
-    /// <summary>
-    /// Returns the current fragmentation of the specified generation: the total size of the free
-    /// blocks on the free lists. Other generations return 0.
-    /// </summary>
     public static ulong GetCurrentFragmentation(int gen)
     {
         return gen == 0 ? s_freeListBytes : 0;
     }
 
-    /// <summary>
-    /// Returns the cumulative total of all bytes ever allocated through the GC.
-    /// Subtracts dead thread unused TLAB bytes for accuracy.
-    /// </summary>
     public static ulong GetTotalAllocatedBytes()
     {
         ulong total = s_totalAllocatedBytes;
@@ -469,20 +361,14 @@ internal static unsafe partial class GarbageCollector
         {
             total -= s_deadThreadsNonAllocBytes;
         }
-
         return total;
     }
 
-    /// <summary>
-    /// Returns a precise total of allocated bytes, subtracting both dead thread
-    /// unused bytes and live threads' current unused TLAB space.
-    /// </summary>
     public static ulong GetTotalAllocatedBytesPrecise()
     {
         ulong total = s_totalAllocatedBytes;
         ulong unused = s_deadThreadsNonAllocBytes;
 
-        // Subtract live threads' unused TLAB space
         if (CosmosFeatures.SchedulerEnabled)
         {
             SchedulerThread?[]? threads = SchedulerManager.Threads;
@@ -498,14 +384,12 @@ internal static unsafe partial class GarbageCollector
                         {
                             unused += (ulong)(thread._allocContext.AllocLimit - thread._allocContext.AllocPtr);
                         }
-
                         count--;
                     }
                 }
             }
         }
 
-        // Also subtract fallback context unused space
         if (s_fallbackAllocContext.AllocLimit != null && s_fallbackAllocContext.AllocPtr != null)
         {
             unused += (ulong)(s_fallbackAllocContext.AllocLimit - s_fallbackAllocContext.AllocPtr);
@@ -515,28 +399,17 @@ internal static unsafe partial class GarbageCollector
         {
             total -= unused;
         }
-
         return total;
     }
 
-    /// <summary>
-    /// Gets cumulative GC statistics.
-    /// </summary>
-    /// <param name="totalCollections">Total number of collections performed.</param>
-    /// <param name="totalObjectsFreed">Total number of objects freed across all collections.</param>
     public static void GetStats(out int totalCollections, out int totalObjectsFreed)
     {
         totalCollections = s_totalCollections;
         totalObjectsFreed = s_totalObjectsFreed;
     }
 
-    /// <summary>
-    /// Captures the live metrics as the new last-collection snapshot. Called once per
-    /// collection, at the very end of <see cref="Collect"/>.
-    /// </summary>
     internal static void RecordLastGCMemoryInfo()
     {
         s_lastGCMemoryInfo = GetSimpleMemoryInfo();
     }
-
 }

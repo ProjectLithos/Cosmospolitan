@@ -6,71 +6,81 @@ namespace Cosmos.Kernel.System.FileSystem;
 
 // A store owns the seek position for the whole mapping. Never call from an
 // IRQ or under the account spinlock. The caller retains the file handle.
-internal class FilePageStore
+internal class FilePageStore : PageBacking
 {
     internal const int Bytes = 4096;
     private readonly IVfsFileHandle _file;
-    private readonly int _length;
+    private readonly long _length;
     private readonly byte[] _buffer = new byte[Bytes];
 
-    internal FilePageStore(IVfsFileHandle file, int length)
+    internal FilePageStore(IVfsFileHandle file, long length)
     {
         _file = file;
         _length = length;
     }
 
-    internal virtual int Valid(int page) => page < 0 || page > int.MaxValue / Bytes ||
-        page * Bytes >= _length ? 0 : Math.Min(Bytes, _length - page * Bytes);
+    internal override int Valid(int page) => page < 0 ||
+        (long)page * Bytes >= _length ? 0 : (int)Math.Min(Bytes, _length - (long)page * Bytes);
 
     private bool Seek(int page)
     {
-        int offset = page * Bytes;
+        long offset = (long)page * Bytes;
         return _file.TryStat(out VfsStat stat) && stat.Size == (ulong)_length &&
             _file.TrySeek(offset, SeekWhence.Set) && _file.Position == offset;
     }
 
-    internal virtual bool Load(int page, Frame frame)
+    internal override bool Load(int page, Frame frame)
     {
-        int count = Valid(page);
-        if (count == 0 || !Seek(page) || _file.Read(_buffer.AsSpan(0, count)) != count)
+        try
         {
-            return false;
-        }
-
-        Array.Clear(_buffer, count, Bytes - count);
-        for (int i = 0; i < Bytes; i += 8)
-        {
-            ulong word = 0;
-            for (int b = 0; b < 8; b++)
+            int count = Valid(page);
+            if (count == 0 || !Seek(page) || _file.Read(_buffer.AsSpan(0, count)) != count)
             {
-                word |= (ulong)_buffer[i + b] << (8 * b);
+                return false;
             }
 
-            frame.WriteWord(i / 8, word);
-        }
-
-        return true;
-    }
-
-    internal virtual bool Save(int page, Frame frame)
-    {
-        int count = Valid(page);
-        if (count == 0 || !Seek(page))
-        {
-            return false;
-        }
-
-        for (int i = 0; i < count; i += 8)
-        {
-            ulong word = frame.ReadWord(i / 8);
-            for (int b = 0; b < 8; b++)
+            Array.Clear(_buffer, count, Bytes - count);
+            for (int i = 0; i < Bytes; i += 8)
             {
-                _buffer[i + b] = (byte)((word >> (8 * b)) & 255);
-            }
-        }
+                ulong word = 0;
+                for (int b = 0; b < 8; b++)
+                {
+                    word |= (ulong)_buffer[i + b] << (8 * b);
+                }
 
-        return WriteAndFlush(_file, _buffer, count);
+                frame.WriteWord(i / 8, word);
+            }
+
+            return true;
+        }
+        finally { ClearTransferBuffer(); }
     }
+
+    internal override bool Save(int page, Frame frame)
+    {
+        try
+        {
+            int count = Valid(page);
+            if (count == 0 || !Seek(page))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < count; i += 8)
+            {
+                ulong word = frame.ReadWord(i / 8);
+                for (int b = 0; b < 8; b++)
+                {
+                    _buffer[i + b] = (byte)((word >> (8 * b)) & 255);
+                }
+            }
+
+            return WriteAndFlush(_file, _buffer, count);
+        }
+        finally { ClearTransferBuffer(); }
+    }
+
+    protected void ClearTransferBuffer() => _buffer.AsSpan().Clear();
 
     protected virtual bool WriteAndFlush(IVfsFileHandle file, byte[] buffer, int count) =>
         file.Write(buffer.AsSpan(0, count)) == count && file.TryFlush();
@@ -158,7 +168,7 @@ internal sealed class ProcessPager
     }
 
     private readonly ProcessPageAccount _account;
-    private readonly FilePageStore _store;
+    private readonly PageBacking _store;
     private readonly Entry[] _entries;
     private readonly ResidentBudget? _budget;
     private readonly bool _writable;
@@ -168,10 +178,11 @@ internal sealed class ProcessPager
     internal int Hits { get; private set; }
     internal int Loads { get; private set; }
     internal int Writes { get; private set; }
+    internal int MergedCommits { get; private set; }
     internal int Failures { get; private set; }
     internal int Reclaims { get; private set; }
 
-    internal ProcessPager(ProcessPageAccount account, FilePageStore store, int capacity, bool writable, ResidentBudget? budget = null)
+    internal ProcessPager(ProcessPageAccount account, PageBacking store, int capacity, bool writable, ResidentBudget? budget = null)
     {
         _budget = budget;
         _account = account;
@@ -279,8 +290,27 @@ internal sealed class ProcessPager
         return true;
     }
 
-    internal Frame? Pin(int page, bool write)
+    // Transfer a clean cached frame to its existing account. No outstanding
+    // hardware lease or shared resident budget may follow the transfer.
+    internal Frame? TakeClean(int page, ProcessPageAccount owner)
     {
+        if (_closed || _writable || _budget != null || owner != _account ||
+            _store is not FilePageStore) { return null; }
+        Entry? entry = Find(page);
+        if (entry == null || entry.Pin != null || entry.Dirty) { return null; }
+        Frame? frame = entry.Run;
+        entry.Run = null;
+        entry.Recent = false;
+        Resident--;
+        return frame;
+    }
+
+    internal Frame? Pin(int page, bool write) => Pin(page, write, out _, out _);
+
+    internal Frame? Pin(int page, bool write, out bool allocationFailed, out bool physicalPressure)
+    {
+        allocationFailed = false;
+        physicalPressure = false;
         if (_closed || _entries.Length == 0 || _store.Valid(page) == 0 || (write && !_writable))
         {
             return null;
@@ -310,17 +340,19 @@ internal sealed class ProcessPager
                 return null;
             }
 
-            Frame? run = _account.Allocate(1);
+            Frame? run = _account.Allocate(1, out physicalPressure);
             if (run == null)
             {
                 if (!(_budget != null ? _budget.Reserve(this, true) : EvictOne(true)))
                 {
+                    allocationFailed = true;
                     return null;
                 }
 
-                run = _account.Allocate(1);
+                run = _account.Allocate(1, out physicalPressure);
                 if (run == null)
                 {
+                    allocationFailed = true;
                     return null;
                 }
             }
@@ -372,6 +404,27 @@ internal sealed class ProcessPager
         return entry.Run;
     }
 
+    // A read lease may be upgraded after a validated hardware write fault.
+    // The leaf must already be detached. Never dirty a rejected write.
+    internal bool CommitDirty(int page)
+    {
+        Entry? entry = Find(page);
+        if (!_writable || _closed || entry == null || entry.Pin == null)
+        {
+            return false;
+        }
+
+        // An additional validated store to a dirty resident page shares
+        // its pending writeback. Failed flushes also retain that dirty bit.
+        if (entry.Dirty)
+        {
+            MergedCommits++;
+        }
+
+        entry.Dirty = true;
+        return true;
+    }
+
     internal bool Unpin(int page)
     {
         Entry? entry = Find(page);
@@ -393,7 +446,7 @@ internal sealed class ProcessPager
 
     internal bool DiscardAnonymous(int page)
     {
-        if (_closed || (_store is not AnonymousPageStore && _store is not SparseSwapStore) || _store.Valid(page) == 0)
+        if (_closed || (_store is not AnonymousPageStore && _store is not SparseSwapStore && _store is not TieredPageStore) || _store.Valid(page) == 0)
         {
             return false;
         }
@@ -404,7 +457,11 @@ internal sealed class ProcessPager
             return false;
         }
 
-        if (_store is SparseSwapStore sparse)
+        if (_store is TieredPageStore tiered)
+        {
+            tiered.Forget(page);
+        }
+        else if (_store is SparseSwapStore sparse)
         {
             sparse.Forget(page);
         }

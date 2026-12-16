@@ -604,7 +604,7 @@ internal sealed partial class OfflineAddressSpace
         uint target = uint.MaxValue) => FaultOwner(mode, out pid, out pages, out cpu, target, null);
 
     private static uint FaultOwner(uint mode, out ulong pid, out ulong pages, out uint cpu,
-        uint target, SnapshotRun? snapshot, FileWindow? file = null)
+        uint target, SnapshotRun? snapshot, FileWindow? file = null, ContextWorker? context = null)
     {
         cpu = uint.MaxValue;
         pid = 0;
@@ -625,7 +625,7 @@ internal sealed partial class OfflineAddressSpace
             Frame? data = space.Walk(address, out Access access);
             // The four user tables, two user pages, GDT, IDT, TSS and four
             // kernel stack pages share the process lifetime with its pinned root.
-            Frame? scratch = space._account.Allocate(mode == 6 ? 16UL : (mode == 3 || mode == 7 || mode == 8) ? 14UL : 13UL);
+            Frame? scratch = space._account.Allocate(mode == 19 ? 15UL : mode == 6 ? 16UL : (mode == 3 || mode == 7 || mode == 8) ? 14UL : 13UL);
             if (data == null || access != Code || scratch == null)
             {
                 return 3;
@@ -678,9 +678,20 @@ internal sealed partial class OfflineAddressSpace
                 return 63;
             }
 
-            if (file != null)
+            if (context != null)
+            {
+                cpu = SchedulerManager.GetCurrentCpuId();
+                if (mode != 19 || cpu != target)
+                {
+                    return 134;
+                }
+
+                result = context.Execute(process, scratch, pages, cpu, pid);
+            }
+            else if (file != null)
             {
                 result = file.Exercise(process, scratch, pages);
+                if (result == 180) { result = file.CheckOwnerExit(process, scratch, pages); }
             }
             else if (snapshot != null)
             {
@@ -742,7 +753,7 @@ internal sealed partial class OfflineAddressSpace
             return detach;
         }
 
-        if (result != (file != null ? 180u : snapshot != null ? 125u : mode == 6 ? 83u : mode == 4 ? 80u : mode == 3 ? 71u : mode == 2 ? 61u : 60u))
+        if (result != (context != null ? 1340u : file != null ? 180u : snapshot != null ? 125u : mode == 6 ? 83u : mode == 4 ? 80u : mode == 3 ? 71u : mode == 2 ? 61u : 60u))
         {
             return result == 1 ? 65u : result;
         }

@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "vm125.h"
 #include "vm128.h"
+#include "vm132.h"
 
 /* One private L1 table. Region edits and teardown require a quiescent
  * root. Only additions of absent mappings may race during execution.
@@ -14,6 +15,7 @@ struct vm118 {
     struct vm118_region ranges[16];
     struct vm125 *cow;
     struct vm128 *file;
+    struct vm132 *stream;
     unsigned owner[64]; /* zero or virtual page index, immutable until teardown */
 };
 
@@ -117,4 +119,12 @@ static inline unsigned vm119_pool(struct vm118 *v,uint64_t phys,unsigned phase,u
         seen|=1u<<page;
     }
     return 1;
+}
+
+
+__attribute__((used,noinline,sysv_abi,target("general-regs-only")))
+static int vm132_dispatch(struct vm118 *v,uint64_t address,uint64_t error,uint64_t ip)
+{
+    if(v->stream) return vm132_fault(v->stream,v->pt,address,error,ip);
+    return vm118_fault(v,address,error);
 }

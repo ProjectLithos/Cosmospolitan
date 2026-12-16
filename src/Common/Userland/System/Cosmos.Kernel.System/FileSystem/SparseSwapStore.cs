@@ -4,7 +4,7 @@ namespace Cosmos.Kernel.System.FileSystem;
 
 // Restrict the visible file prefix while keeping the complete handle size
 // check. The remaining pages are owned exclusively by the swap extent.
-internal sealed class PrefixPageStore : FilePageStore
+internal class PrefixPageStore : FilePageStore
 {
     private readonly int _pages;
 
@@ -19,14 +19,16 @@ internal sealed class PrefixPageStore : FilePageStore
 
 // Serialized sparse anonymous store. Keep one free slot for replacing an
 // existing page. Publish the replacement only after the VFS flush succeeds.
+// The free list is entirely preallocated; page-out never allocates metadata.
 internal sealed class SparseSwapStore : FilePageStore
 {
     private readonly FilePageStore _disk;
     private readonly int _first;
     private readonly int[] _slot;
     private readonly ulong[] _hash;
-    private readonly bool[] _busy;
-    private int _cursor;
+    private readonly int[] _nextFree;
+    // Slot IDs are one-based, zero means end of list / no backing.
+    private int _freeHead;
     internal int Used { get; private set; }
     internal int Saves { get; private set; }
     internal int Restores { get; private set; }
@@ -42,7 +44,12 @@ internal sealed class SparseSwapStore : FilePageStore
         _first = first;
         _slot = new int[pages];
         _hash = new ulong[pages];
-        _busy = new bool[slots];
+        _nextFree = new int[slots];
+        for (int i = 0; i < slots - 1; i++)
+        {
+            _nextFree[i] = i + 2;
+        }
+        _freeHead = slots == 0 ? 0 : 1;
     }
 
     internal override bool Load(int page, Frame frame)
@@ -94,44 +101,44 @@ internal sealed class SparseSwapStore : FilePageStore
         }
 
         int old = _slot[page];
-        if (old == 0 && Used >= _busy.Length - 1)
+        int candidate = _freeHead;
+        if (candidate == 0 || (old == 0 && Used >= _nextFree.Length - 1))
         {
             Full++;
             return false;
         }
 
-        for (int n = 0; n < _busy.Length; n++)
+        // Do not pop the free slot or alter the previous page until the
+        // replacement is durable. A failed write leaves it available for
+        // a full-page overwrite on retry and preserves the previous copy.
+        ulong checksum = AnonymousPageStore.Checksum(frame);
+        if (!_disk.Save(_first + candidate - 1, frame))
         {
-            int candidate = (_cursor + n) % _busy.Length;
-            if (_busy[candidate])
-            {
-                continue;
-            }
-
-            if (!_disk.Save(_first + candidate, frame))
-            {
-                return false;
-            }
-
-            _hash[page] = AnonymousPageStore.Checksum(frame);
-            _busy[candidate] = true;
-            _slot[page] = candidate + 1;
-            _cursor = (candidate + 1) % _busy.Length;
-            if (old != 0)
-            {
-                _busy[old - 1] = false;
-                Rewrites++;
-            }
-            else
-            {
-                Used++;
-            }
-
-            Saves++;
-            return true;
+            return false;
         }
 
-        return false;
+        _freeHead = _nextFree[candidate - 1];
+        _nextFree[candidate - 1] = 0;
+        _hash[page] = checksum;
+        _slot[page] = candidate;
+        if (old != 0)
+        {
+            ReturnSlot(old);
+            Rewrites++;
+        }
+        else
+        {
+            Used++;
+        }
+
+        Saves++;
+        return true;
+    }
+
+    private void ReturnSlot(int slot)
+    {
+        _nextFree[slot - 1] = _freeHead;
+        _freeHead = slot;
     }
 
     internal void Forget(int page)
@@ -139,9 +146,9 @@ internal sealed class SparseSwapStore : FilePageStore
         int slot = _slot[page];
         if (slot != 0)
         {
-            _busy[slot - 1] = false;
             _slot[page] = 0;
             _hash[page] = 0;
+            ReturnSlot(slot);
             Used--;
         }
     }
@@ -160,7 +167,7 @@ internal sealed class SparseSwapStore : FilePageStore
             zero.WriteWord(i, 0);
         }
 
-        for (int i = 0; i < _busy.Length; i++)
+        for (int i = 0; i < _nextFree.Length; i++)
         {
             if (!_disk.Save(_first + i, zero))
             {

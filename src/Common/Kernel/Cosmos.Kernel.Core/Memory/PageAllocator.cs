@@ -4,881 +4,478 @@ using Cosmos.Kernel.Core.Memory.Heap;
 
 namespace Cosmos.Kernel.Core.Memory;
 
-/// <summary>
-/// a basic page allocator
-/// </summary>
+/// <summary>Physical page allocator over disjoint boot-memory arenas.</summary>
 internal static unsafe class PageAllocator
 {
-    /// <summary>
-    /// Native Intel page size.
-    /// </summary>
-    /// <remarks><list type="bullet">
-    /// <item>x86 Page Size: 4k, 2m (PAE only), 4m.</item>
-    /// <item>x64 Page Size: 4k, 2m</item>
-    /// </list></remarks>
     public const ulong PageSize = 4096;
-
-    /// <summary>Default Limine Higher Half Direct Map (HHDM) offset used when no HHDM response is available (virt = phys + offset). Public so drivers translating HHDM aliases for DMA share the same base.</summary>
     public const ulong DefaultHhdmOffset = AddressSpace.KernelSpaceStart;
 
-    /// <summary>Bytes per kilobyte; applied once for KB and twice for MB conversions in diagnostics.</summary>
-    private const ulong BytesPerKilobyte = 1024;
-
-    /// <summary>Number of RAT entries between progress messages while initializing the RAT.</summary>
-    private const ulong RatInitProgressInterval = 10000;
-
-    /// <summary>Arbitrary marker byte written and read back to verify the RAT memory is writable.</summary>
-    private const byte RatWriteTestValue = 123;
-
-    /// <summary>
-    /// Start of area usable for heap, and also start of heap.
-    /// </summary>
+    // The legacy base and span describe the primary arena only. RAT indices
+    // are now logical indices, not offsets from RamStart outside that arena.
     public static byte* RamStart;
-
-    /// <summary>
-    /// Number of pages in the heap.
-    /// </summary>
-    /// <remarks>Calculated from mSize.</remarks>
-    public static ulong TotalPageCount;
-
-    /// <summary>
-    /// Number of pages which are currently not in use
-    /// </summary>
-    public static ulong FreePageCount { get; private set; }
-
-    /// <summary>
-    /// Pointer to the RAT.
-    /// </summary>
-    /// <remarks>
-    /// Covers Data area only.
-    /// stored at the end of RAM
-    /// </remarks>
-    // We need a pointer as the RAT can move around in future with dynamic RAM etc.
-    private static byte* s_mRAT;
-
-    /// <summary>
-    /// Virtual address of the RAT base (one byte per page).
-    /// </summary>
-    public static ulong RatAddress => (ulong)s_mRAT;
-
-    /// <summary>
-    /// Pointer to end of the heap
-    /// </summary>
-    private static byte* s_heapEnd;
-
-    /// <summary>
-    /// RAT index where the search for a single page starts: no page below it is empty, as
-    /// <see cref="AllocPages"/> moves it past the page it takes and <see cref="Free(uint)"/> back
-    /// to a page it frees.
-    /// </summary>
-    private static ulong s_singlePageHint;
-
-    /// <summary>
-    /// RAT index below which the search for a run of pages starts: the first page of the last run
-    /// taken, or above it when a run above it was freed since. Empty runs too short for a request
-    /// can lie above it, so a search that finds nothing below it scans the whole RAT.
-    /// </summary>
-    private static ulong s_runHint;
-
-    /// <summary>
-    /// Guards the RAT and <see cref="FreePageCount"/> in <see cref="AllocPages"/>
-    /// and <see cref="Free(uint)"/>. IRQ-safe because the masked heap and
-    /// preemptible driver threads both allocate pages. Held over RAT reads
-    /// and writes only: anything under it that allocates or throws would
-    /// re-enter <see cref="AllocPages"/> with interrupts masked and spin on
-    /// itself. Plain zeroed static data, so it works from the first
-    /// allocation in <see cref="InitializeHeap"/>, before any thread exists.
-    /// </summary>
-    private static Scheduler.SpinLock s_ratLock;
-
-    /// <summary>
-    /// Size of heap.
-    /// </summary>
     public static ulong RamSize;
+    public static ulong TotalPageCount;
+    public static ulong FreePageCount { get; private set; }
+    private static byte* s_mRAT;
+    public static ulong RatAddress => (ulong)s_mRAT;
+    private static Scheduler.SpinLock s_ratLock;
+    internal static ulong ScrubbedPages { get; private set; }
+    internal static ulong RejectedFrees { get; private set; }
 
-    /// <summary>
-    /// Convert virtual address to physical address for Higher Half Kernel mapping.
-    /// Subtracts the Limine HHDM offset when the address is an HHDM alias;
-    /// passes through values that look already-physical. Kernel-image
-    /// addresses (statics, stack, code — the top-2GiB window) are higher-half
-    /// but NOT HHDM aliases: subtracting the offset from one fabricates a
-    /// garbage physical address, and a device DMA aimed at it corrupts
-    /// whatever lives there. Those are rejected loudly instead — callers
-    /// that need DMA from static data must copy it to a heap buffer first.
-    /// </summary>
-    /// <param name="virtualAddress">Virtual address to convert</param>
-    /// <returns>Physical address</returns>
+    // Unmanaged boot metadata: no heap or GC allocation is possible here.
+    private struct Arena
+    {
+        internal byte* Start;
+        internal ulong Physical;
+        internal ulong Count;
+        internal ulong First;
+        internal ulong Free;
+        internal ulong SingleHint;
+        internal ulong RunHint;
+        // A complete failed scan proves that no run of this size or greater
+        // exists until some pages are freed. Zero means no known bound.
+        internal ulong FailedRun;
+    }
+
+    private static Arena* s_arenas;
+    private static ulong s_arenaCount;
+    private static ulong s_fragmentationRequest;
+
+    // A scheduled reclamation worker consumes this request. The allocator
+    // never invokes a delegate, allocates metadata, or waits for I/O here.
+    internal static ulong TakeFragmentationRequest()
+    {
+        using (s_ratLock.AcquireIrqSafe())
+        {
+            ulong request = s_fragmentationRequest;
+            s_fragmentationRequest = 0;
+            return request;
+        }
+    }
+
     public static ulong VirtualToPhysical(ulong virtualAddress)
     {
         if (virtualAddress >= AddressSpace.KernelImageWindow)
         {
-            Serial.WriteString("[PageAllocator] ERROR: VirtualToPhysical(0x");
-            Serial.WriteHex(virtualAddress);
-            Serial.WriteString(") is a kernel-image address, not an HHDM alias\n");
+            Serial.WriteString("[PageAllocator] ERROR: kernel image is not an HHDM alias\n");
             throw new ArgumentOutOfRangeException(nameof(virtualAddress),
                 "Kernel-image addresses have no HHDM alias; copy to a heap buffer for DMA.");
         }
 
-        ulong hhdmOffset = AddressSpace.HhdmOffset;
-        if (virtualAddress >= hhdmOffset)
-        {
-            return virtualAddress - hhdmOffset;
-        }
-        return virtualAddress;
+        ulong offset = AddressSpace.HhdmOffset;
+        return virtualAddress >= offset ? virtualAddress - offset : virtualAddress;
     }
 
-    /// <summary>
-    /// Whether the physical range that starts at <paramref name="physicalBase"/>
-    /// and spans <paramref name="length"/> bytes overlaps the heap's pages, for
-    /// the driver kit to refuse a device window over kernel memory.
-    /// </summary>
-    /// <param name="physicalBase">Physical address of the first byte.</param>
-    /// <param name="length">Length in bytes.</param>
+    /// <summary>Reject device windows overlapping any managed physical arena.</summary>
     public static bool OverlapsHeap(ulong physicalBase, ulong length)
     {
-        ulong heapPhysical = VirtualToPhysical((ulong)RamStart);
-        return physicalBase < heapPhysical + RamSize && physicalBase + length > heapPhysical;
-    }
-
-    /// <summary>
-    /// Check if an address is in a usable memory region according to Limine memory map
-    /// </summary>
-    /// <param name="address">Virtual address to check</param>
-    /// <param name="size">Size of the region</param>
-    /// <returns>True if the region is usable, false otherwise</returns>
-    private static bool IsUsableMemoryRegion(byte* address, ulong size)
-    {
-        if (Limine.MemoryMap.Response == null)
+        if (length == 0) { return false; }
+        // Fail closed on wrapped device windows.
+        if (length > ulong.MaxValue - physicalBase) { return true; }
+        ulong end = physicalBase + length;
+        for (ulong i = 0; i < s_arenaCount; i++)
         {
-            Serial.WriteString("[PageAllocator] Warning: No memory map available, assuming usable\n");
-            return true;
-        }
-
-        ulong virtualAddressStart = (ulong)address;
-        ulong virtualAddressEnd = virtualAddressStart + size;
-
-        // Convert virtual addresses to physical addresses for comparison with memory map
-        ulong physicalAddressStart = VirtualToPhysical(virtualAddressStart);
-        ulong physicalAddressEnd = VirtualToPhysical(virtualAddressEnd);
-
-        Serial.WriteString("[PageAllocator] Checking virtual 0x");
-        Serial.WriteHex(virtualAddressStart);
-        Serial.WriteString(" -> physical 0x");
-        Serial.WriteHex(physicalAddressStart);
-        Serial.WriteString("\n");
-
-        bool foundMatch = false;
-        for (ulong i = 0; i < Limine.MemoryMap.Response->EntryCount; i++)
-        {
-            LimineMemmapEntry* entry = Limine.MemoryMap.Response->Entries[i];
-            ulong entryStart = (ulong)entry->Base;
-            ulong entryEnd = entryStart + entry->Length;
-
-            // Check if our physical allocation overlaps with this memory region
-            if (physicalAddressStart < entryEnd && physicalAddressEnd > entryStart)
+            Arena* arena = s_arenas + i;
+            if (physicalBase < arena->Physical + arena->Count * PageSize && end > arena->Physical)
             {
-                foundMatch = true;
-                Serial.WriteString("[PageAllocator] Physical region 0x");
-                Serial.WriteHex(physicalAddressStart);
-                Serial.WriteString("-0x");
-                Serial.WriteHex(physicalAddressEnd);
-                Serial.WriteString(" overlaps with entry ");
-                Serial.WriteNumber(i);
-                Serial.WriteString(" (0x");
-                Serial.WriteHex(entryStart);
-                Serial.WriteString("-0x");
-                Serial.WriteHex(entryEnd);
-                Serial.WriteString(") type: ");
-                Serial.WriteNumber((uint)entry->Type);
-                Serial.WriteString("\n");
-
-                // Only allow allocation in usable memory
-                if (entry->Type != LimineMemmapType.Usable)
-                {
-                    Serial.WriteString("[PageAllocator] ERROR: Attempting to allocate in non-usable memory region!\n");
-                    return false;
-                }
+                return true;
             }
         }
+        return false;
+    }
 
-        if (!foundMatch)
+    // Only complete, page-aligned usable entries are admitted. Reject an
+    // overlapping entry rather than trying to resolve contradictory firmware
+    // descriptors. This also prevents double ownership of duplicated RAM.
+    private static bool TryRegion(ulong index, out ulong start, out ulong pages)
+    {
+        start = pages = 0;
+        LimineMemmapEntry* entry = Limine.MemoryMap.Response->Entries[index];
+        if (entry == null || entry->Type != LimineMemmapType.Usable) { return false; }
+        ulong raw = (ulong)entry->Base;
+        ulong size = entry->Length;
+        if (size == 0 || size > ulong.MaxValue - raw || raw > ulong.MaxValue - (PageSize - 1))
         {
-            Serial.WriteString("[PageAllocator] ERROR: Physical address 0x");
-            Serial.WriteHex(physicalAddressStart);
-            Serial.WriteString(" not found in any usable memory map entry!\n");
             return false;
         }
-
+        ulong end = (raw + size) & ~(PageSize - 1);
+        start = (raw + PageSize - 1) & ~(PageSize - 1);
+        // Never hand out physical page zero, including on identity-mapped targets.
+        if (start == 0) { start = PageSize; }
+        if (end <= start) { return false; }
+        for (ulong j = 0; j < Limine.MemoryMap.Response->EntryCount; j++)
+        {
+            if (j == index) { continue; }
+            LimineMemmapEntry* other = Limine.MemoryMap.Response->Entries[j];
+            if (other == null) { continue; }
+            ulong otherStart = (ulong)other->Base;
+            ulong otherSize = other->Length;
+            if (otherSize == 0) { continue; }
+            if (otherSize > ulong.MaxValue - otherStart) { return false; }
+            if (start < otherStart + otherSize && end > otherStart) { return false; }
+        }
+#if !ARCH_ARM64
+        ulong offset = AddressSpace.HhdmOffset;
+        if (end > ulong.MaxValue - offset || end + offset > AddressSpace.KernelImageWindow)
+        {
+            return false;
+        }
+#endif
+        pages = (end - start) / PageSize;
         return true;
     }
 
-    /// <summary>
-    /// Init RAT based on Limine memory map usable regions only.
-    /// This follows the Cosmos OS memory structure with RAT at the END of heap.
-    /// </summary>
-    /// <param name="aStartPtr">A pointer to the start of the heap (ignored, we use memory map).</param>
-    /// <param name="aSize">A heap size hint (ignored, we use memory map).</param>
-    /// <exception cref="Exception">Thrown if:
-    /// <list type="bullet">
-    /// <item>No usable memory found.</item>
-    /// <item>RAM start or size is not page aligned.</item>
-    /// </list>
-    /// </exception>
+    private static byte* VirtualBase(ulong physical)
+    {
+#if ARCH_ARM64
+        return (byte*)physical;
+#else
+        return (byte*)(physical + AddressSpace.HhdmOffset);
+#endif
+    }
+
+    /// <summary>Initialize arenas and a single compact, logically indexed RAT.</summary>
     public static void InitializeHeap(byte* aStartPtr, ulong aSize)
     {
-        Serial.WriteString("[PageAllocator] Initializing heap using Limine memory map...\n");
-
-        // Find the largest usable memory region for our heap
-        byte* usableStart = null;
-        ulong usableSize = 0;
-
-        if (Limine.MemoryMap.Response != null)
+        // The bootloader map is authoritative; preserve the existing caller
+        // signature, but do not allocate from unverified hints.
+        _ = aStartPtr;
+        _ = aSize;
+        if (Limine.MemoryMap.Response == null)
         {
-            Serial.WriteString("[PageAllocator] Memory map detected with ");
-            Serial.WriteNumber(Limine.MemoryMap.Response->EntryCount);
-            Serial.WriteString(" entries:\n");
-
-            // Display all memory map entries for debugging
-            for (ulong i = 0; i < Limine.MemoryMap.Response->EntryCount; i++)
+            throw new InvalidOperationException("No Limine memory map");
+        }
+        ulong largest = 0;
+        ulong largestIndex = 0;
+        ulong largestStart = 0;
+        ulong total = 0;
+        ulong arenas = 0;
+        ulong entries = Limine.MemoryMap.Response->EntryCount;
+        for (ulong i = 0; i < entries; i++)
+        {
+            if (!TryRegion(i, out ulong start, out ulong pages)) { continue; }
+            // Free(uint) is an existing API. Keep every logical index
+            // representable instead of silently truncating a page number.
+            if (pages > uint.MaxValue - total)
             {
-                LimineMemmapEntry* entry = Limine.MemoryMap.Response->Entries[i];
-                Serial.WriteString("[MemMap] Entry ");
-                Serial.WriteNumber(i);
-                Serial.WriteString(": 0x");
-                Serial.WriteHex((ulong)entry->Base);
-                Serial.WriteString(" - 0x");
-                Serial.WriteHex((ulong)entry->Base + entry->Length);
-                Serial.WriteString(" (");
-                Serial.WriteNumber(entry->Length / BytesPerKilobyte / BytesPerKilobyte);
-                Serial.WriteString(" MB) Type: ");
-                Serial.WriteNumber((uint)entry->Type);
-
-                // Add type name for clarity
-                switch (entry->Type)
-                {
-                    case LimineMemmapType.Usable:
-                        Serial.WriteString(" (Usable)");
-                        break;
-                    case LimineMemmapType.Reserved:
-                        Serial.WriteString(" (Reserved)");
-                        break;
-                    case LimineMemmapType.AcpiReclaimable:
-                        Serial.WriteString(" (ACPI Reclaimable)");
-                        break;
-                    case LimineMemmapType.AcpiNvs:
-                        Serial.WriteString(" (ACPI NVS)");
-                        break;
-                    case LimineMemmapType.BadMemory:
-                        Serial.WriteString(" (Bad Memory)");
-                        break;
-                    case LimineMemmapType.BootloaderReclaimable:
-                        Serial.WriteString(" (Bootloader Reclaimable)");
-                        break;
-                    case LimineMemmapType.KernelAndModules:
-                        Serial.WriteString(" (Kernel and Modules)");
-                        break;
-                    case LimineMemmapType.Framebuffer:
-                        Serial.WriteString(" (Framebuffer)");
-                        break;
-                    default:
-                        Serial.WriteString(" (Unknown)");
-                        break;
-                }
-                Serial.WriteString("\n");
+                throw new InvalidOperationException("Physical page index capacity exceeded");
             }
-
-            Serial.WriteString("[PageAllocator] Searching for largest safe usable memory region...\n");
-
-            // First, collect all protected regions (kernel, framebuffer, etc.)
-            ulong kernelStart = 0;
-            ulong kernelEnd = 0;
-            ulong framebufferStart = 0;
-            ulong framebufferEnd = 0;
-
-            for (ulong i = 0; i < Limine.MemoryMap.Response->EntryCount; i++)
+            total += pages;
+            arenas++;
+            if (pages > largest)
             {
-                LimineMemmapEntry* entry = Limine.MemoryMap.Response->Entries[i];
-
-                if (entry->Type == LimineMemmapType.KernelAndModules)
-                {
-                    kernelStart = (ulong)entry->Base;
-                    kernelEnd = (ulong)entry->Base + entry->Length;
-                    Serial.WriteString("[PageAllocator] Protected: Kernel/Modules 0x");
-                    Serial.WriteHex(kernelStart);
-                    Serial.WriteString(" - 0x");
-                    Serial.WriteHex(kernelEnd);
-                    Serial.WriteString(" (");
-                    Serial.WriteNumber((kernelEnd - kernelStart) / BytesPerKilobyte / BytesPerKilobyte);
-                    Serial.WriteString(" MB)\n");
-                }
-                else if (entry->Type == LimineMemmapType.Framebuffer)
-                {
-                    framebufferStart = (ulong)entry->Base;
-                    framebufferEnd = (ulong)entry->Base + entry->Length;
-                    Serial.WriteString("[PageAllocator] Protected: Framebuffer 0x");
-                    Serial.WriteHex(framebufferStart);
-                    Serial.WriteString(" - 0x");
-                    Serial.WriteHex(framebufferEnd);
-                    Serial.WriteString(" (");
-                    Serial.WriteNumber((framebufferEnd - framebufferStart) / BytesPerKilobyte / BytesPerKilobyte);
-                    Serial.WriteString(" MB)\n");
-                }
-            }
-
-            // Find the LARGEST usable memory region that doesn't conflict with protected areas
-            // Following Cosmos convention: avoid kernel, framebuffer, and other protected regions
-            for (ulong i = 0; i < Limine.MemoryMap.Response->EntryCount; i++)
-            {
-                LimineMemmapEntry* entry = Limine.MemoryMap.Response->Entries[i];
-                if (entry->Type == LimineMemmapType.Usable)
-                {
-                    ulong physStart = (ulong)entry->Base;
-                    ulong physEnd = physStart + entry->Length;
-
-                    // ARM64 note: Check if higher-half mapping is enabled
-                    // If Limine already provides virtual addresses, don't add offset
-                    // x64 Limine uses higher-half, ARM64 might use direct mapping
-                    ulong virtualStart;
-#if ARCH_ARM64
-                    // ARM64: Use physical addresses directly (identity mapping)
-                    virtualStart = physStart;
-                    Serial.WriteString("[PageAllocator] ARM64: Using identity mapping (phys == virt)\n");
-#else
-                    // x64: Use higher-half mapping
-                    virtualStart = physStart + DefaultHhdmOffset;
-#endif
-                    ulong entrySize = entry->Length;
-
-                    Serial.WriteString("[PageAllocator] Evaluating region: phys 0x");
-                    Serial.WriteHex(physStart);
-                    Serial.WriteString(" - 0x");
-                    Serial.WriteHex(physEnd);
-                    Serial.WriteString(" (");
-                    Serial.WriteNumber(entrySize / BytesPerKilobyte / BytesPerKilobyte);
-                    Serial.WriteString(" MB)");
-
-                    // Check if this region overlaps with kernel/modules
-                    bool overlapsKernel = false;
-                    if (kernelStart > 0 && kernelEnd > 0)
-                    {
-                        // Regions overlap if one starts before the other ends
-                        if (physStart < kernelEnd && physEnd > kernelStart)
-                        {
-                            overlapsKernel = true;
-                            Serial.WriteString(" [OVERLAPS KERNEL]");
-                        }
-                    }
-
-                    // Check if this region overlaps with framebuffer
-                    bool overlapsFramebuffer = false;
-                    if (framebufferStart > 0 && framebufferEnd > 0)
-                    {
-                        if (physStart < framebufferEnd && physEnd > framebufferStart)
-                        {
-                            overlapsFramebuffer = true;
-                            Serial.WriteString(" [OVERLAPS FRAMEBUFFER]");
-                        }
-                    }
-
-                    Serial.WriteString("\n");
-
-                    // Skip regions that overlap with protected areas
-                    if (overlapsKernel || overlapsFramebuffer)
-                    {
-                        Serial.WriteString("[PageAllocator] ⚠ Region overlaps protected memory, skipping\n");
-                        continue;
-                    }
-
-                    // Use the largest safe usable region
-                    if (entrySize > usableSize)
-                    {
-                        usableStart = (byte*)virtualStart;
-                        usableSize = entrySize;
-
-                        Serial.WriteString("[PageAllocator] ✓ Best candidate so far: ");
-                        Serial.WriteNumber(usableSize / BytesPerKilobyte / BytesPerKilobyte);
-                        Serial.WriteString(" MB\n");
-                    }
-                }
+                largest = pages;
+                largestIndex = i;
+                largestStart = start;
             }
         }
+        if (largest == 0) { throw new InvalidOperationException("No safe usable memory region"); }
 
-        if (usableStart == null || usableSize == 0)
+        ulong descriptorBytes = arenas * (ulong)sizeof(Arena);
+        ulong descriptorPages = (descriptorBytes + PageSize - 1) / PageSize;
+        ulong ratPages = (total + PageSize - 1) / PageSize;
+        ulong metadataPages = descriptorPages + ratPages;
+        if (metadataPages >= largest)
         {
-            Serial.WriteString("[PageAllocator] ERROR: No usable memory found in memory map!\n");
-            throw new InvalidOperationException("No usable memory found in Limine memory map");
+            throw new InvalidOperationException("Insufficient contiguous boot metadata memory");
         }
-
-        Serial.WriteString("[PageAllocator] Selected largest usable region:\n");
-        Serial.WriteString("  Start (virt): 0x");
-        Serial.WriteHex((ulong)usableStart);
-        Serial.WriteString("\n  Size: ");
-        Serial.WriteNumber(usableSize / BytesPerKilobyte / BytesPerKilobyte);
-        Serial.WriteString(" MB (");
-        Serial.WriteNumber(usableSize);
-        Serial.WriteString(" bytes)\n");
-
-        // Check alignment
-        if ((ulong)usableStart % PageSize != 0)
+        RamStart = VirtualBase(largestStart);
+        RamSize = (largest - metadataPages) * PageSize;
+        s_mRAT = RamStart + RamSize;
+        s_arenas = (Arena*)(s_mRAT + ratPages * PageSize);
+        ClearRun(s_mRAT, metadataPages);
+        TotalPageCount = total;
+        s_arenaCount = 0;
+        ulong first = 0;
+        AddArena(largestStart, largest, ref first);
+        for (ulong i = 0; i < entries; i++)
         {
-            // Align start up to next page boundary
-            ulong offset = PageSize - ((ulong)usableStart % PageSize);
-            usableStart += offset;
-            usableSize -= offset;
-            Serial.WriteString("[PageAllocator] Aligned start to page boundary: 0x");
-            Serial.WriteHex((ulong)usableStart);
-            Serial.WriteString("\n");
+            if (i == largestIndex || !TryRegion(i, out ulong start, out ulong pages)) { continue; }
+            AddArena(start, pages, ref first);
         }
-
-        if (usableSize % PageSize != 0)
+        if (first != total || s_arenaCount != arenas)
         {
-            // Align size down to page boundary
-            usableSize = (usableSize / PageSize) * PageSize;
-            Serial.WriteString("[PageAllocator] Aligned size to page boundary: ");
-            Serial.WriteNumber(usableSize);
-            Serial.WriteString(" bytes\n");
+            throw new InvalidOperationException("Boot memory map changed during initialization");
         }
-
-        // Calculate total pages and RAT size
-        // RAT needs 1 byte per page
-        TotalPageCount = usableSize / PageSize;
-        ulong xRatPageCount = (TotalPageCount - 1) / PageSize + 1;
-        ulong xRatTotalSize = xRatPageCount * PageSize;
-
-        Serial.WriteString("[PageAllocator] Total pages: ");
-        Serial.WriteNumber(TotalPageCount);
-        Serial.WriteString(", RAT pages: ");
-        Serial.WriteNumber(xRatPageCount);
-        Serial.WriteString(", RAT size: ");
-        Serial.WriteNumber(xRatTotalSize / BytesPerKilobyte);
-        Serial.WriteString(" KB\n");
-
-        // IMPORTANT: Following Cosmos OS structure, place RAT at the END of usable memory
-        // Heap: [RamStart ... s_heapEnd] [RAT]
-        s_mRAT = usableStart + usableSize - xRatTotalSize;
-        RamStart = usableStart;
-        RamSize = usableSize - xRatTotalSize;
-        s_heapEnd = s_mRAT;  // Heap ends where RAT begins
-
-        Serial.WriteString("[PageAllocator] Memory layout (Cosmos-style):\n");
-        Serial.WriteString("  RamStart (heap): 0x");
-        Serial.WriteHex((ulong)RamStart);
-        Serial.WriteString("\n  s_heapEnd: 0x");
-        Serial.WriteHex((ulong)s_heapEnd);
-        Serial.WriteString("\n  RAT location: 0x");
-        Serial.WriteHex((ulong)s_mRAT);
-        Serial.WriteString("\n  RAT end: 0x");
-        Serial.WriteHex((ulong)(s_mRAT + xRatTotalSize));
-        Serial.WriteString("\n  Heap size: ");
-        Serial.WriteNumber(RamSize / BytesPerKilobyte / BytesPerKilobyte);
-        Serial.WriteString(" MB\n");
-
-        // Sanity checks
-        if (s_mRAT < RamStart)
-        {
-            throw new InvalidOperationException("RAT is before heap start - invalid memory layout!");
-        }
-        if ((ulong)s_mRAT % PageSize != 0)
-        {
-            throw new InvalidOperationException("RAT is not page-aligned!");
-        }
-
-        // Initialize ALL RAT entries to Empty
-        Serial.WriteString("[PageAllocator] Initializing ");
-        Serial.WriteNumber(TotalPageCount);
-        Serial.WriteString(" RAT entries...\n");
-
-        // Test first write before loop
-        Serial.WriteString("[PageAllocator] Testing first RAT write at 0x");
-        Serial.WriteHex((ulong)s_mRAT);
-        Serial.WriteString("...\n");
-        s_mRAT[0] = (byte)PageType.Empty;
-        Serial.WriteString("[PageAllocator] First write successful, initializing all entries...\n");
-
-        for (ulong i = 0; i < TotalPageCount; i++)
-        {
-            s_mRAT[i] = (byte)PageType.Empty;
-
-            // Progress indicator every 10000 pages to confirm loop is progressing
-            if (i > 0 && i % RatInitProgressInterval == 0)
-            {
-                Serial.WriteString("[PageAllocator] Initialized ");
-                Serial.WriteNumber(i);
-                Serial.WriteString(" / ");
-                Serial.WriteNumber(TotalPageCount);
-                Serial.WriteString(" entries...\n");
-            }
-        }
-
-        Serial.WriteString("[PageAllocator] All RAT entries initialized.\n");
-
-        // Mark the RAT pages themselves as PageAllocator type
-        // RAT pages are at the END, so we mark the LAST xRatPageCount pages
-        ulong ratStartPage = TotalPageCount - xRatPageCount;
-        Serial.WriteString("[PageAllocator] Marking RAT pages (");
-        Serial.WriteNumber(xRatPageCount);
-        Serial.WriteString(" pages starting at index ");
-        Serial.WriteNumber(ratStartPage);
-        Serial.WriteString(")...\n");
-
-        for (ulong i = ratStartPage; i < TotalPageCount; i++)
+        // Reserve every metadata page in the primary arena before publishing
+        // free counts. No allocation can ever bridge the arena boundary.
+        for (ulong i = largest - metadataPages; i < largest; i++)
         {
             s_mRAT[i] = (byte)PageType.PageAllocator;
         }
-
-        // Free page count is total minus RAT pages
-        FreePageCount = TotalPageCount - xRatPageCount;
-
-        Serial.WriteString("[PageAllocator] Heap initialization complete!\n");
-        Serial.WriteString("  Total pages: ");
+        s_arenas[0].Free -= metadataPages;
+        s_arenas[0].RunHint = largest - metadataPages;
+        FreePageCount = total - metadataPages;
+        Serial.WriteString("[PageAllocator] Physical arenas: ");
+        Serial.WriteNumber(s_arenaCount);
+        Serial.WriteString("; total pages: ");
         Serial.WriteNumber(TotalPageCount);
-        Serial.WriteString("\n  Free pages: ");
+        Serial.WriteString("; free pages: ");
         Serial.WriteNumber(FreePageCount);
-        Serial.WriteString("\n  Usable heap: ");
-        Serial.WriteNumber(FreePageCount * PageSize / BytesPerKilobyte / BytesPerKilobyte);
-        Serial.WriteString(" MB\n");
-
-        // Test RAT is writable
-        Serial.WriteString("[PageAllocator] Testing RAT write access...\n");
-        byte testValue = s_mRAT[0];
-        s_mRAT[0] = RatWriteTestValue;
-        if (s_mRAT[0] != RatWriteTestValue)
+        Serial.WriteString("\n");
+        for (ulong i = 0; i < s_arenaCount; i++)
         {
-            Serial.WriteString("[PageAllocator] ERROR: RAT is not writable!\n");
-            throw new InvalidOperationException("RAT memory is not writable!");
+            Arena* arena = s_arenas + i;
+            Serial.WriteString("[PageAllocator] Arena ");
+            Serial.WriteNumber(i);
+            Serial.WriteString(": physical base 0x");
+            Serial.WriteHex(arena->Physical);
+            Serial.WriteString(", pages ");
+            Serial.WriteNumber(arena->Count);
+            Serial.WriteString(", free ");
+            Serial.WriteNumber(arena->Free);
+            Serial.WriteString("\n");
         }
-        s_mRAT[0] = testValue; // Restore
-        Serial.WriteString("[PageAllocator] RAT write test passed\n");
-
-        // Initialize small heap
-        Serial.WriteString("[PageAllocator] Initializing SmallHeap...\n");
         SmallHeap.Init();
     }
 
-    /// <summary>
-    /// Alloc a given number of pages, all of the same type.
-    /// </summary>
-    /// <param name="aType">A type of pages to alloc.</param>
-    /// <param name="aPageCount">Number of pages to alloc. (default = 1)</param>
-    /// <param name="zero">When true, the pages are cleared before they are returned.</param>
-    /// <returns>A pointer to the first page on success, null on failure.</returns>
-    public static void* AllocPages(PageType aType, ulong aPageCount = 1, bool zero = false)
+    private static void AddArena(ulong physical, ulong count, ref ulong first)
+    {
+        Arena* arena = s_arenas + s_arenaCount;
+        *arena = new Arena
+        {
+            Start = VirtualBase(physical),
+            Physical = physical,
+            Count = count,
+            First = first,
+            Free = count,
+            RunHint = count
+        };
+        s_arenaCount++;
+        first += count;
+    }
+
+    // Search small allocations from the bottom and runs from the top.
+    // Retry the complete arena only when the hint misses, then remember
+    // the failed size until a free operation invalidates the bound.
+    private static ulong Find(Arena* arena, ulong count)
+    {
+        if (count > arena->Free || (arena->FailedRun != 0 && count >= arena->FailedRun))
+        {
+            return ulong.MaxValue;
+        }
+        byte* rat = s_mRAT + arena->First;
+        if (count == 1)
+        {
+            for (ulong i = arena->SingleHint; i < arena->Count; i++)
+            {
+                if (rat[i] == (byte)PageType.Empty)
+                {
+                    arena->SingleHint = i + 1;
+                    return i;
+                }
+            }
+            // The hint invariant is maintained on every free; this fallback
+            // also handles a conservative hint after a failed allocation.
+            for (ulong i = 0; i < arena->SingleHint; i++)
+            {
+                if (rat[i] == (byte)PageType.Empty)
+                {
+                    arena->SingleHint = i + 1;
+                    return i;
+                }
+            }
+        }
+        else
+        {
+            ulong index = FindRun(rat, arena->RunHint, count);
+            if (index == ulong.MaxValue && arena->RunHint != arena->Count)
+            {
+                index = FindRun(rat, arena->Count, count);
+            }
+            if (index != ulong.MaxValue)
+            {
+                arena->RunHint = index;
+                return index;
+            }
+        }
+        if (arena->FailedRun == 0 || count < arena->FailedRun) { arena->FailedRun = count; }
+        return ulong.MaxValue;
+    }
+
+    private static ulong FindRun(byte* rat, ulong end, ulong count)
+    {
+        ulong consecutive = 0;
+        while (end != 0)
+        {
+            end--;
+            if (rat[end] == (byte)PageType.Empty)
+            {
+                consecutive++;
+                if (consecutive == count) { return end; }
+            }
+            else { consecutive = 0; }
+        }
+        return ulong.MaxValue;
+    }
+
+    /// <summary>Allocate one physically contiguous run without crossing an arena.</summary>
+    public static void* AllocPages(PageType aType, ulong aPageCount = 1, bool zero = false) =>
+        Allocate(aType, aPageCount, zero, false);
+
+    // Process frames have explicit ownership and physical-address translation.
+    // Prefer secondary arenas for their single-page allocations, preserving
+    // the primary region's large contiguous space for kernel/DMA requests.
+    internal static void* AllocProcessPages(ulong count) =>
+        Allocate(PageType.Unmanaged, count, true, count == 1);
+
+    private static void* Allocate(PageType aType, ulong aPageCount, bool zero, bool preferSecondary)
     {
         if (aPageCount == 0 || aPageCount > TotalPageCount ||
             aType is PageType.Empty or PageType.Extension or PageType.Scrubbing or PageType.PageAllocator)
         {
             return null;
         }
-
-        byte* pageAddress;
-
-        // The scan and the mark are one step under the lock: a preemption
-        // between finding an empty run and claiming it would let another
-        // thread claim the same pages.
+        byte* address = null;
         using (s_ratLock.AcquireIrqSafe())
         {
-            if (aPageCount > FreePageCount)
+            if (aPageCount > FreePageCount) { return null; }
+            for (ulong i = 0; i < s_arenaCount; i++)
             {
-                return null;
-            }
-
-            // Alloc single blocks at bottom, larger blocks at top to help reduce fragmentation.
-            // Each search starts where the last one of its kind ended, and scans the whole
-            // RAT before it fails: starting from the bottom (or the top) every time scanned
-            // every page allocated so far, which made filling the memory take time in the
-            // square of its size.
-            byte* startPage;
-            if (aPageCount == 1)
-            {
-                startPage = FindEmptyPage(s_mRAT + s_singlePageHint);
-                if (startPage == null && s_singlePageHint != 0)
+                ulong selected = i;
+                if (preferSecondary)
                 {
-                    startPage = FindEmptyPage(s_mRAT);
+                    selected = i + 1 == s_arenaCount ? 0 : i + 1;
+                }
+                Arena* arena = s_arenas + selected;
+                ulong index = Find(arena, aPageCount);
+                if (index == ulong.MaxValue) { continue; }
+                byte* rat = s_mRAT + arena->First + index;
+                rat[0] = (byte)aType;
+                for (ulong j = 1; j < aPageCount; j++) { rat[j] = (byte)PageType.Extension; }
+                arena->Free -= aPageCount;
+                FreePageCount -= aPageCount;
+                address = arena->Start + index * PageSize;
+                break;
+            }
+            if (address == null && aPageCount > 1)
+            {
+                // Don't request the impossible: no single arena could ever
+                // satisfy a physically contiguous allocation larger than it.
+                for (ulong i = 0; i < s_arenaCount; i++)
+                {
+                    if (s_arenas[i].Count >= aPageCount)
+                    {
+                        s_fragmentationRequest = Math.Max(s_fragmentationRequest, aPageCount);
+                        break;
+                    }
                 }
             }
-            else
-            {
-                startPage = FindEmptyRun(s_mRAT + s_runHint, aPageCount);
-                if (startPage == null && s_runHint != TotalPageCount)
-                {
-                    startPage = FindEmptyRun(s_mRAT + TotalPageCount, aPageCount);
-                }
-            }
-
-            if (startPage == null)
-            {
-                return null;
-            }
-
-            long offset = startPage - s_mRAT;
-            if ((ulong)offset >= TotalPageCount)
-            {
-                return null;
-            }
-
-            if (aPageCount == 1)
-            {
-                s_singlePageHint = (ulong)offset + 1;
-            }
-            else
-            {
-                s_runHint = (ulong)offset;
-            }
-
-            s_mRAT[offset] = (byte)aType;
-
-            for (ulong i = 1; i < aPageCount; i++)
-            {
-                s_mRAT[(ulong)offset + i] = (byte)PageType.Extension;
-            }
-
-            FreePageCount -= aPageCount;
-            pageAddress = RamStart + (ulong)offset * PageSize;
         }
-
-        // Cleared after the lock is released: the run is already marked as
-        // ours, and clearing a large run with interrupts masked would hold
-        // off every IRQ for as long as the clear takes.
-        if (zero)
-        {
-            ClearRun(pageAddress, aPageCount);
-        }
-
-        return pageAddress;
+        if (address != null && zero) { ClearRun(address, aPageCount); }
+        return address;
     }
 
-    /// <summary>
-    /// Scans the RAT upwards from <paramref name="from"/> for an empty page.
-    /// </summary>
-    /// <param name="from">The RAT entry to start at.</param>
-    /// <returns>The entry of the empty page, or <c>null</c> when there is none from there.</returns>
-    private static byte* FindEmptyPage(byte* from)
+    private static Arena* FindAddress(void* address, out ulong index)
     {
-        for (byte* ptr = from; ptr < s_mRAT + TotalPageCount; ptr++)
+        ulong value = (ulong)address;
+        for (ulong i = 0; i < s_arenaCount; i++)
         {
-            if ((PageType)(*ptr) == PageType.Empty)
+            Arena* arena = s_arenas + i;
+            ulong start = (ulong)arena->Start;
+            if (value >= start && value - start < arena->Count * PageSize)
             {
-                return ptr;
+                index = (value - start) / PageSize;
+                return arena;
             }
         }
-
+        index = 0;
         return null;
     }
 
-    /// <summary>
-    /// Scans the RAT downwards from below <paramref name="end"/> for a run of empty pages.
-    /// </summary>
-    /// <param name="end">The RAT entry above the first one to look at.</param>
-    /// <param name="aPageCount">The number of pages of the run.</param>
-    /// <returns>The entry of the first page of the run, or <c>null</c> when there is none below <paramref name="end"/>.</returns>
-    private static byte* FindEmptyRun(byte* end, ulong aPageCount)
+    private static Arena* FindIndex(ulong index)
     {
-        ulong xCount = 0;
-
-        // This loop will FAIL if s_mRAT is ever 0. This should be impossible though
-        // so we don't bother to account for such a case. xPos would also have issues.
-        for (byte* ptr = end - 1; ptr >= s_mRAT; ptr--)
+        for (ulong i = 0; i < s_arenaCount; i++)
         {
-            if (*ptr == (byte)PageType.Empty)
-            {
-                if (++xCount == aPageCount)
-                {
-                    return ptr;
-                }
-            }
-            else
-            {
-                xCount = 0;
-            }
+            Arena* arena = s_arenas + i;
+            if (index >= arena->First && index - arena->First < arena->Count) { return arena; }
         }
-
         return null;
     }
 
-    /// <summary>
-    /// Get the first PageAllocator address.
-    /// </summary>
-    /// <param name="aPtr">A pointer to the block.</param>
-    /// <returns>The index in RAT to which this pointer belongs</returns>
-    /// <exception cref="Exception">Thrown if page type is not found.</exception>
+    private static ulong Head(Arena* arena, ulong index)
+    {
+        byte* rat = s_mRAT + arena->First;
+        while (index != 0 && rat[index] == (byte)PageType.Extension) { index--; }
+        return index;
+    }
+
     public static uint GetFirstPageAllocatorIndex(void* aPtr)
     {
-        ulong xPos = (ulong)((byte*)aPtr - RamStart) / PageSize;
-        // See note about when s_mRAT = 0 in Alloc.
-        for (byte* p = s_mRAT + xPos; p >= s_mRAT; p--)
-        {
-            if (*p != (byte)PageType.Extension)
-            {
-                return (uint)(p - s_mRAT);
-            }
-        }
-
-        throw new InvalidOperationException("Page type not found. Likely RAT is rotten.");
+        Arena* arena = FindAddress(aPtr, out ulong index);
+        if (arena == null) { throw new InvalidOperationException("Address outside managed physical memory"); }
+        return (uint)(arena->First + Head(arena, index));
     }
 
-    /// <summary>
-    /// Get the pointer to the start of the page containing the pointer's address
-    /// </summary>
-    /// <param name="aPtr"></param>
-    /// <returns></returns>
-    public static byte* GetPagePtr(void* aPtr) => (byte*)aPtr - (ulong)((byte*)aPtr - RamStart) % PageSize;
+    public static byte* GetPagePtr(void* aPtr) => (byte*)((ulong)aPtr & ~(PageSize - 1));
 
-    /// <summary>
-    /// Get the page type pointed by a pointer to the RAT entry.
-    /// </summary>
-    /// <param name="aPtr">A pointer to the page to get the type of.</param>
-    /// <returns>byte value.</returns>
-    /// <exception cref="Exception">Thrown if page type is not found.</exception>
-    public static PageType GetPageType(void* aPtr)
-    {
-        if (aPtr < RamStart || aPtr > s_heapEnd)
-        {
-            return PageType.Empty;
-        }
+    public static PageType GetPageType(void* aPtr) => GetAllocation(aPtr, out _);
 
-        return (PageType)s_mRAT[GetFirstPageAllocatorIndex(aPtr)];
-    }
-
-    /// <summary>
-    /// Gets the allocation an address falls in: the first page of the run <see cref="AllocPages"/>
-    /// handed out, and the type the run was allocated with.
-    /// </summary>
-    /// <remarks>
-    /// Reads the address's RAT entry, and the entries before it while they are
-    /// <see cref="PageType.Extension"/>: the cost depends on the size of the run, not on how many
-    /// runs there are. Takes no lock: the caller keeps the run from being freed meanwhile (the
-    /// garbage collector runs with interrupts disabled).
-    /// </remarks>
-    /// <param name="aPtr">Any address.</param>
-    /// <param name="aStart">The first page of the run, or <c>null</c> when the address is in none.</param>
-    /// <returns>
-    /// The type of the run, or <see cref="PageType.Empty"/> for an address outside the heap or in a
-    /// free page.
-    /// </returns>
+    // The caller keeps the allocation alive during inspection. GC callers
+    // already quiesce managed mutators. Arena descriptors never move.
     public static PageType GetAllocation(void* aPtr, out byte* aStart)
     {
         aStart = null;
-        if (aPtr < RamStart || aPtr >= RamStart + TotalPageCount * PageSize)
-        {
-            return PageType.Empty;
-        }
-
-        byte* entry = s_mRAT + (ulong)((byte*)aPtr - RamStart) / PageSize;
-        while (*entry == (byte)PageType.Extension && entry > s_mRAT)
-        {
-            entry--;
-        }
-
-        var type = (PageType)(*entry);
-        if (type == PageType.Empty || type == PageType.Extension)
-        {
-            return PageType.Empty;
-        }
-
-        aStart = RamStart + (ulong)(entry - s_mRAT) * PageSize;
+        Arena* arena = FindAddress(aPtr, out ulong index);
+        if (arena == null) { return PageType.Empty; }
+        index = Head(arena, index);
+        PageType type = (PageType)s_mRAT[arena->First + index];
+        if (type is PageType.Empty or PageType.Extension) { return PageType.Empty; }
+        aStart = arena->Start + index * PageSize;
         return type;
     }
 
-    /// <summary>
-    /// Free page.
-    /// </summary>
-    /// <param name="aPageIdx">A index to the page to be freed.</param>
-    public static void Free(uint aPageIdx)
+    // Resolve the run under the same IRQ-safe lock used to mark it. Keep
+    // extensions occupied while scrubbing outside the lock.
+    public static void Free(uint aPageIdx) => FreeRun(FindIndex(aPageIdx), aPageIdx, false);
+
+    public static void Free(void* aPtr)
     {
-        ulong runEnd;
+        Arena* arena = FindAddress(aPtr, out ulong index);
+        FreeRun(arena, arena == null ? 0 : arena->First + index, true);
+    }
+
+    private static void FreeRun(Arena* arena, ulong logicalIndex, bool interior)
+    {
+        ulong index;
+        ulong end;
         using (s_ratLock.AcquireIrqSafe())
         {
-            if (aPageIdx >= TotalPageCount ||
-                (PageType)s_mRAT[aPageIdx] is PageType.Empty or PageType.Extension or
-                    PageType.PageAllocator or PageType.Scrubbing)
+            if (arena == null) { RejectedFrees++; return; }
+            index = logicalIndex - arena->First;
+            if (interior) { index = Head(arena, index); }
+            byte* rat = s_mRAT + arena->First;
+            if ((PageType)rat[index] is PageType.Empty or PageType.Extension or PageType.PageAllocator or PageType.Scrubbing)
             {
                 RejectedFrees++;
                 return;
             }
-
-            runEnd = (ulong)aPageIdx + 1;
-            while (runEnd < TotalPageCount && s_mRAT[runEnd] == (byte)PageType.Extension)
-            {
-                runEnd++;
-            }
-
-            // Keep every extension occupied until clearing is complete.
-            s_mRAT[aPageIdx] = (byte)PageType.Scrubbing;
+            end = index + 1;
+            while (end < arena->Count && rat[end] == (byte)PageType.Extension) { end++; }
+            rat[index] = (byte)PageType.Scrubbing;
         }
-
-        ulong count = runEnd - aPageIdx;
-        ClearRun(RamStart + aPageIdx * PageSize, count);
+        ulong count = end - index;
+        ClearRun(arena->Start + index * PageSize, count);
         using (s_ratLock.AcquireIrqSafe())
         {
-            for (ulong index = aPageIdx; index < runEnd; index++)
-            {
-                s_mRAT[index] = (byte)PageType.Empty;
-            }
-
+            byte* rat = s_mRAT + arena->First;
+            for (ulong i = index; i < end; i++) { rat[i] = (byte)PageType.Empty; }
+            arena->Free += count;
             FreePageCount += count;
             ScrubbedPages += count;
-
-            // The searches of AllocPages find the pages again
-            if (aPageIdx < s_singlePageHint)
-            {
-                s_singlePageHint = aPageIdx;
-            }
-
-            if (runEnd > s_runHint)
-            {
-                s_runHint = runEnd;
-            }
+            arena->FailedRun = 0;
+            if (index < arena->SingleHint) { arena->SingleHint = index; }
+            if (end > arena->RunHint) { arena->RunHint = end; }
         }
     }
-
-    /// <summary>
-    /// Free the page this pointer points to
-    /// </summary>
-    /// <param name="aPtr">A pointer into the run to free.</param>
-    /// <remarks>
-    /// The head lookup runs outside the lock: it only walks entries of the
-    /// caller's own run, which nothing else writes, and it can throw, which
-    /// allocates and would re-enter <see cref="AllocPages"/> under the lock.
-    /// </remarks>
-    public static void Free(void* aPtr)
-    {
-        if ((ulong)aPtr < (ulong)RamStart || ((ulong)aPtr - (ulong)RamStart) / PageSize >= TotalPageCount)
-        {
-            using (s_ratLock.AcquireIrqSafe())
-            {
-                RejectedFrees++;
-            }
-            return;
-        }
-
-        Free(GetFirstPageAllocatorIndex(aPtr));
-    }
-
-    internal static ulong ScrubbedPages { get; private set; }
-
-    internal static ulong RejectedFrees { get; private set; }
 
     private static void ClearRun(byte* address, ulong count)
     {
         ulong* words = (ulong*)address;
         ulong length = count * (PageSize / sizeof(ulong));
-        for (ulong i = 0; i < length; i++)
-        {
-            words[i] = 0;
-        }
+        for (ulong i = 0; i < length; i++) { words[i] = 0; }
     }
 
-    /// <summary>
-    /// Alloc a given number of pages, all of the same type, as a
-    /// <see cref="MemoryBlock"/>: how the layers above Core, which compile
-    /// without unsafe code, take pages. <see cref="Free(MemoryBlock)"/> gives
-    /// them back.
-    /// </summary>
-    /// <param name="aType">A type of pages to alloc.</param>
-    /// <param name="aPageCount">Number of pages to alloc, at most the 4 GiB a block describes.</param>
-    /// <param name="zero">When true, the pages are cleared before they are returned.</param>
-    /// <returns>The block over the pages on success, null on failure.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="aPageCount"/> spans more than a block describes.</exception>
     public static MemoryBlock? AllocBlock(PageType aType, ulong aPageCount, bool zero = false)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(aPageCount, uint.MaxValue / PageSize);
@@ -886,45 +483,20 @@ internal static unsafe class PageAllocator
         return pages == null ? null : new MemoryBlock((ulong)pages, (uint)(aPageCount * PageSize));
     }
 
-    /// <summary>
-    /// Free the pages of a block <see cref="AllocBlock"/> returned.
-    /// </summary>
-    /// <param name="aBlock">The block.</param>
-    public static void Free(MemoryBlock aBlock)
-    {
-        Free((void*)aBlock.Base);
-    }
+    public static void Free(MemoryBlock aBlock) => Free((void*)aBlock.Base);
 
-    /// <summary>
-    /// Fills out per-PageType counts by scanning the RAT. Returns zeros when
-    /// the heap is not yet initialized. Used by the live-debug snapshot so
-    /// the host VS Code extension can show RAT composition without pausing.
-    /// </summary>
-    public static void GetPageCountsByType(
-        out ulong empty,
-        out ulong gcHeap,
-        out ulong heapSmall,
-        out ulong heapMedium,
-        out ulong heapLarge,
-        out ulong unmanaged,
-        out ulong pageDirectory,
-        out ulong pageAllocator,
-        out ulong smt,
-        out ulong extension,
-        out ulong unknown)
+    public static void GetPageCountsByType(out ulong empty, out ulong gcHeap,
+        out ulong heapSmall, out ulong heapMedium, out ulong heapLarge,
+        out ulong unmanaged, out ulong pageDirectory, out ulong pageAllocator,
+        out ulong smt, out ulong extension, out ulong unknown)
     {
         empty = gcHeap = heapSmall = heapMedium = heapLarge = unmanaged =
             pageDirectory = pageAllocator = smt = extension = unknown = 0;
-
-        if (s_mRAT == null || TotalPageCount == 0)
-        {
-            return;
-        }
-
+        if (s_mRAT == null) { return; }
+        // Best-effort live counts, as before; no long IRQ-off snapshot.
         for (ulong i = 0; i < TotalPageCount; i++)
         {
-            byte b = s_mRAT[i];
-            switch ((PageType)b)
+            switch ((PageType)s_mRAT[i])
             {
                 case PageType.Empty: empty++; break;
                 case PageType.GCHeap: gcHeap++; break;
@@ -944,19 +516,10 @@ internal static unsafe class PageAllocator
 
     internal static void DumpPageCounts()
     {
-        GetPageCountsByType(
-            out ulong empty,
-            out ulong gcHeap,
-            out ulong heapSmall,
-            out ulong heapMedium,
-            out ulong heapLarge,
-            out ulong unmanaged,
-            out ulong pageDirectory,
-            out ulong pageAllocator,
-            out ulong smt,
-            out ulong extension,
-            out ulong unknown);
-
+        GetPageCountsByType(out ulong empty, out ulong gcHeap, out ulong heapSmall,
+            out ulong heapMedium, out ulong heapLarge, out ulong unmanaged,
+            out ulong pageDirectory, out ulong pageAllocator, out ulong smt,
+            out ulong extension, out ulong unknown);
         Serial.WriteString("[PageAllocator] Page counts by type:\n");
         Serial.WriteString("  Empty: "); Serial.WriteNumber(empty); Serial.WriteString("\n");
         Serial.WriteString("  GCHeap: "); Serial.WriteNumber(gcHeap); Serial.WriteString("\n");
@@ -968,7 +531,7 @@ internal static unsafe class PageAllocator
         Serial.WriteString("  PageAllocator: "); Serial.WriteNumber(pageAllocator); Serial.WriteString("\n");
         Serial.WriteString("  SMT: "); Serial.WriteNumber(smt); Serial.WriteString("\n");
         Serial.WriteString("  Extension: "); Serial.WriteNumber(extension); Serial.WriteString("\n");
-        if (unknown > 0) { Serial.WriteString("  Unknown/Other: "); Serial.WriteNumber(unknown); Serial.WriteString("\n"); }
+        Serial.WriteString("  Unknown: "); Serial.WriteNumber(unknown); Serial.WriteString("\n");
         Serial.WriteString("  Total: "); Serial.WriteNumber(TotalPageCount); Serial.WriteString("\n");
     }
 }
