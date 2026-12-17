@@ -11,12 +11,15 @@ namespace Cosmos.Kernel.System.Diagnostics;
 
 internal sealed partial class OfflineAddressSpace
 {
+    private Func<byte[]?>? _cabiReadSystemChild;
+
     private long DispatchCabiProcess(ProcessRecord parent, ApplicationHandles handles, ulong operation, ReadOnlySpan<ulong> request)
     {
         if (operation == CabiNumbers.CallProcessSpawn)
         {
-            // The only trusted command in this development profile is the
-            // embedded child fixture. No path lookup or inherited handles yet.
+            // Admit only the exact bounded CabiChild command and no stream
+            // inheritance. Disk-backed execution uses the parent's private
+            // trusted reader; the embedded regression remains separate.
             if (request[3] != 50 || !CabiZeroTail(request, 5) ||
                 (request[2] >= request[4] ? request[2] - request[4] < 8 : request[4] - request[2] < 50))
             {
@@ -49,7 +52,8 @@ internal sealed partial class OfflineAddressSpace
                 // The worker captures only its independent result object
                 // and scalar parent identity, never the parent's root or stack.
                 ulong parentId = parent.Id;
-                queued = KernelThread.TryQueueCabiWorker(() => RunCabiChild(parentId, child));
+                Func<byte[]?>? readSystemChild = _cabiReadSystemChild;
+                queued = KernelThread.TryQueueCabiWorker(() => RunCabiChild(parentId, child, readSystemChild));
                 if (!queued)
                 {
                     return CabiNumbers.StatusBusy;
@@ -57,7 +61,8 @@ internal sealed partial class OfflineAddressSpace
                 BinaryPrimitives.WriteUInt64LittleEndian(output, childHandle);
                 published = CopyCabiBuffer(request[4], output, true);
                 Serial.WriteString("[CABI SPAWN] parent=" + parentId + " handle=" + childHandle +
-                    " published=" + (published ? "yes" : "no") + "\n");
+                    " published=" + (published ? "yes" : "no") +
+                    " source=" + (readSystemChild == null ? "embedded" : "System:/Command/CabiChild.elf") + "\n");
                 return published ? CabiNumbers.StatusOk : CabiNumbers.StatusIoError;
             }
             finally
@@ -106,7 +111,7 @@ internal sealed partial class OfflineAddressSpace
     // This worker owns the child image independently of the parent. Report
     // completion after PrepareCabiImageCore has retired its account. Always
     // release the waiter on managed failure; no arbitrary child is admitted.
-    private static void RunCabiChild(ulong parentId, ApplicationChild child)
+    private static void RunCabiChild(ulong parentId, ApplicationChild child, Func<byte[]?>? readSystemChild)
     {
         long status = CabiNumbers.StatusIoError;
         ulong childPid = 0;
@@ -116,8 +121,48 @@ internal sealed partial class OfflineAddressSpace
         {
             if (child.AwaitAdmission())
             {
-                status = PrepareCabiImageCore(BuildCabiChild(), "cabi-hardware-fixture.elf"u8.ToArray(),
-                    out _, out _, out _, out _, out childPid, out exitCode);
+                if (readSystemChild == null)
+                {
+                    status = PrepareCabiImageCore(BuildCabiChild(), "cabi-hardware-fixture.elf"u8.ToArray(),
+                        out _, out _, out _, out _, out childPid, out exitCode);
+                }
+                else
+                {
+                    // Read only after admission, in ordinary kernel worker
+                    // context. Never hold a parent address-space reference.
+                    byte[]? supplied = readSystemChild();
+                    if (supplied == null)
+                    {
+                        status = CabiNumbers.StatusIoError;
+                    }
+                    else if (supplied.Length != 0x3000)
+                    {
+                        status = CabiNumbers.StatusInvalidExecutable;
+                    }
+                    else
+                    {
+                        // Compare and load the same private snapshot. The
+                        // reference is solely an admission check, not a
+                        // source of executable bytes or a fallback.
+                        byte[] snapshot = (byte[])supplied.Clone();
+                        byte[] approved = BuildCabiChild();
+                        // The installed 0.2.17 fixture contains three data
+                        // bytes. The older embedded child has zero data.
+                        approved[0x2000] = 0x43;
+                        approved[0x2001] = 0x41;
+                        approved[0x2002] = 0x42;
+                        if (!snapshot.AsSpan().SequenceEqual(approved))
+                        {
+                            status = CabiNumbers.StatusInvalidExecutable;
+                        }
+                        else
+                        {
+                            Serial.WriteString("[CABI CHILD] approved disk snapshot bytes=" + snapshot.Length + "\n");
+                            status = PrepareCabiImageCore(snapshot, "System:/Command/CabiChild.elf"u8.ToArray(),
+                                out _, out _, out _, out _, out childPid, out exitCode);
+                        }
+                    }
+                }
             }
             else
             {
@@ -132,7 +177,8 @@ internal sealed partial class OfflineAddressSpace
         }
         Serial.WriteString("[CABI CHILD] parent=" + parentId + " child=" + childPid +
             " status=" + status + " exit=" + exitCode +
-            " parentBlocked=" + (parentBlocked ? "yes" : "not-observed") + "\n");
+            " parentBlocked=" + (parentBlocked ? "yes" : "not-observed") +
+            " source=" + (readSystemChild == null ? "embedded" : "System:/Command/CabiChild.elf") + "\n");
     }
 
     private static byte[] BuildCabiChild()

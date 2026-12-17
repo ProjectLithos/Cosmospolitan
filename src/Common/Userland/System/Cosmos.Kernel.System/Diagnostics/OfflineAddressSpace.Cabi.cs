@@ -24,6 +24,23 @@ public static partial class MemoryDiagnostics
         return CabiNumbers.StatusNotSupported;
 #endif
     }
+
+    /// <summary>Run the approved parent fixture with a trusted kernel-side reader for its child.
+    /// The reader runs on the queued child worker, after the spawn handle is published.
+    /// A missing or different disk executable fails the child; there is no embedded fallback.
+    /// This is a development diagnostic, not a general application execution API.</summary>
+    public static long PrepareCabiSystemProcess(byte[] executable, Func<byte[]?> readChild,
+        out ulong entry, out ulong stack, out ulong startup, out ulong pages)
+    {
+#if ARCH_X64
+        ArgumentNullException.ThrowIfNull(readChild);
+        return OfflineAddressSpace.PrepareCabiSystemProcess(executable, readChild,
+            out entry, out stack, out startup, out pages);
+#else
+        entry = stack = startup = pages = 0;
+        return CabiNumbers.StatusNotSupported;
+#endif
+    }
 }
 
 #if ARCH_X64
@@ -52,8 +69,14 @@ internal sealed partial class OfflineAddressSpace
         out ulong entry, out ulong stack, out ulong startup, out ulong pages) =>
         PrepareCabiImageCore(executable, name, out entry, out stack, out startup, out pages, out _, out _);
 
+    internal static long PrepareCabiSystemProcess(byte[] executable, Func<byte[]?> readChild,
+        out ulong entry, out ulong stack, out ulong startup, out ulong pages) =>
+        PrepareCabiImageCore(executable, "cabi-process-fixture.elf"u8.ToArray(),
+            out entry, out stack, out startup, out pages, out _, out _, readChild);
+
     private static unsafe long PrepareCabiImageCore(byte[] executable, byte[] name,
-        out ulong entry, out ulong stack, out ulong startup, out ulong pages, out ulong pid, out int exitCode)
+        out ulong entry, out ulong stack, out ulong startup, out ulong pages, out ulong pid, out int exitCode,
+        Func<byte[]?>? readSystemChild = null)
     {
         entry = stack = startup = pages = pid = 0;
         exitCode = 0;
@@ -89,6 +112,9 @@ internal sealed partial class OfflineAddressSpace
             // Each mapping can require at most three private table frames.
             // The lower-half root stays inactive; no live CR3 or TLB changes.
             space = new OfflineAddressSpace(1 + count * 4, 52, true, count);
+            // Scope the trusted storage provider to this parent image; it is
+            // neither a global hook nor a pointer supplied by user mode.
+            space._cabiReadSystemChild = readSystemChild;
             Frame? root = space._root;
             if (root == null) { return CabiNumbers.StatusOutOfMemory; }
             int mapped = 0;

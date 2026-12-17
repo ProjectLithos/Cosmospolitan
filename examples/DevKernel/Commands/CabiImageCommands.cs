@@ -16,7 +16,7 @@ internal static class CabiImageCommands
         shell.Register("Tests", new ShellCommand
         {
             Name = "cabiimage",
-            Usage = "cabiimage [--live | --console | --input | --process | --system | --install-system | file.elf]",
+            Usage = "cabiimage [--live | --console | --input | --process | --process-system | --system | --install-system | file.elf]",
             Description = "Prepare or run an approved CABI diagnostic; --system reads the protected disk",
             MaxArgs = 1,
             Execute = static (context, args) => Run(context, args),
@@ -40,7 +40,8 @@ internal static class CabiImageCommands
             return;
         }
         bool system = args.Count == 1 && args[0] == "--system";
-        bool childTest = args.Count == 1 && args[0] == "--process";
+        bool systemChild = args.Count == 1 && args[0] == "--process-system";
+        bool childTest = systemChild || (args.Count == 1 && args[0] == "--process");
         bool input = args.Count == 1 && args[0] == "--input";
         bool console = args.Count == 1 && args[0] == "--console";
         bool live = system || childTest || input || console || (args.Count == 1 && args[0] == "--live");
@@ -96,11 +97,13 @@ internal static class CabiImageCommands
                 }
             }
         }
-        long status = MemoryDiagnostics.PrepareCabiImage(image, Encoding.UTF8.GetBytes(name),
-            out ulong entry, out ulong stack, out ulong startup, out ulong pages);
+        ulong entry, stack, startup, pages;
+        long status = systemChild
+            ? MemoryDiagnostics.PrepareCabiSystemProcess(image, ReadSystemChild, out entry, out stack, out startup, out pages)
+            : MemoryDiagnostics.PrepareCabiImage(image, Encoding.UTF8.GetBytes(name), out entry, out stack, out startup, out pages);
         if (status == 0)
         {
-            Terminal.Success(system ? "CABI System fixture: disk ELF, 3 SYSCALL captures, exit 42, image retired." : childTest ? "CABI process fixture: 6 parent + 3 child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
+            Terminal.Success(systemChild ? "CABI System process: 6 parent + 3 disk child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : system ? "CABI System fixture: disk ELF, 3 SYSCALL captures, exit 42, image retired." : childTest ? "CABI process fixture: 6 parent + 3 child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
                 "CABI image registered and retired (not executed).");
             Terminal.InfoLine("Entry", entry.ToString("X16"));
             Terminal.InfoLine("Stack top", stack.ToString("X16"));
@@ -146,6 +149,19 @@ internal static class CabiImageCommands
             }
         }
         Log.WriteString((live ? "[CABI HARDWARE]" : "[CABI IMAGE]") + " status=" + status + " pages=" + pages + "\n");
+    }
+
+    // Trusted kernel callback, invoked by the admitted child worker, not
+    // by the shell before spawn. No user-controlled path or write access.
+    private static byte[]? ReadSystemChild()
+    {
+        if (!SystemCommandStore.TryRead("CabiChild", out byte[] image, out string reason))
+        {
+            Log.WriteString("[CABI SYSTEM SPAWN] read refused: " + reason + "\n");
+            return null;
+        }
+        Log.WriteString("[CABI SYSTEM SPAWN] read System:/Command/CabiChild.elf bytes=" + image.Length + "\n");
+        return image;
     }
 
     // A minimal ELF64 with RX code, RW data/BSS, an ABI note and NX stack.
