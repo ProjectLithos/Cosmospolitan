@@ -48,6 +48,10 @@
     "ConsoleGetStyle": 771,
     "ConsoleClear": 772,
     "ConsoleGetSize": 773,
+    "ConsoleReadKey": 774,
+    "ConsoleGetCursor": 775,
+    "ConsoleSetCursor": 776,
+    "ConsoleEditControl": 777,
     "FileOpen": 1024,
     "FileRead": 1025,
     "FileWrite": 1026,
@@ -86,7 +90,8 @@
     "Ipc": 6,
     "Tls": 7,
     "ManagedRuntime": 8,
-    "ConsoleRead": 9
+    "ConsoleRead": 9,
+    "ConsoleEditing": 10
   },
   "architecture": {
     "X64": 1,

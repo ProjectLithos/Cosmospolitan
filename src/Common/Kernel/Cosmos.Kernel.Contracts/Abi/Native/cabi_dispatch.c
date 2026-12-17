@@ -27,6 +27,18 @@ static int valid_style(const cabi_console_style *s) {
 static int overlap(uint64_t a, size_t an, uint64_t b, size_t bn) {
     return an && bn && (a <= b ? b-a < an : a-b < bn);
 }
+static int editing_available(const cabi_provider *p) {
+    return (p->info.features & CABI_FEATURE_CONSOLE_EDITING) && p->console_read_key &&
+        p->console_get_cursor && p->console_set_cursor && p->console_edit_control;
+}
+static int valid_key(const cabi_console_key *key) {
+    return key->key <= CABI_CONSOLE_KEY_MAX &&
+        (key->key ? key->character == 0 : (!key->character || (key->character >= 32 && key->character <= 126)));
+}
+static int valid_cursor(const cabi_console_cursor *c) {
+    return c->size == sizeof(*c) && c->cols && c->rows && c->cols <= INT32_MAX && c->rows <= INT32_MAX &&
+        c->left < c->cols && c->top < c->rows && c->flags <= 1;
+}
 static int valid_info(const cabi_info *i) {
     return i->size == sizeof(*i) && i->major == CABI_MAJOR && i->minor == CABI_MINOR &&
         (i->architecture == CABI_ARCH_X64 || i->architecture == CABI_ARCH_ARM64) &&
@@ -46,6 +58,7 @@ int64_t cabi_dispatch(const cabi_provider *p, uint64_t number, const uint64_t a[
             cabi_info info = p->info;
             /* This dispatcher cannot establish hardware-entry conformance.
              * The trusted provider owns the advertised feature mask. */
+            if (!editing_available(p)) info.features &= ~CABI_FEATURE_CONSOLE_EDITING;
             copy_bytes(out, &info, sizeof(info));
             p->unpin(p->context, out_cookie);
             return CABI_STATUS_OK;
@@ -160,6 +173,38 @@ int64_t cabi_dispatch(const cabi_provider *p, uint64_t number, const uint64_t a[
             p->unpin(p->context, rows_cookie); p->unpin(p->context, out_cookie);
             return status;
         }
+        case CABI_CALL_CONSOLE_READ_KEY: {
+            if (!editing_available(p)) return CABI_STATUS_NOT_SUPPORTED;
+            if (!a[0] || a[2] != sizeof(cabi_console_key) || a[3] != UINT64_MAX || !zero_tail(a, 4)) return CABI_STATUS_INVALID_ARGUMENT;
+            status = pin(p, a[1], sizeof(cabi_console_key), 1, &out, &out_cookie);
+            if (status != CABI_STATUS_OK) return status;
+            cabi_console_key key = {0};
+            status = p->console_read_key(p->context, a[0], a[3], &key);
+            if (status == CABI_STATUS_OK && !valid_key(&key)) status = CABI_STATUS_IO_ERROR;
+            if (status == CABI_STATUS_OK) copy_bytes(out, &key, sizeof(key));
+            p->unpin(p->context, out_cookie);
+            return status;
+        }
+        case CABI_CALL_CONSOLE_GET_CURSOR: {
+            if (!editing_available(p)) return CABI_STATUS_NOT_SUPPORTED;
+            if (!a[0] || a[2] != sizeof(cabi_console_cursor) || !zero_tail(a, 3)) return CABI_STATUS_INVALID_ARGUMENT;
+            status = pin(p, a[1], sizeof(cabi_console_cursor), 1, &out, &out_cookie);
+            if (status != CABI_STATUS_OK) return status;
+            cabi_console_cursor cursor = {0};
+            status = p->console_get_cursor(p->context, a[0], &cursor);
+            if (status == CABI_STATUS_OK && !valid_cursor(&cursor)) status = CABI_STATUS_IO_ERROR;
+            if (status == CABI_STATUS_OK) copy_bytes(out, &cursor, sizeof(cursor));
+            p->unpin(p->context, out_cookie);
+            return status;
+        }
+        case CABI_CALL_CONSOLE_SET_CURSOR:
+            if (!editing_available(p)) return CABI_STATUS_NOT_SUPPORTED;
+            if (!a[0] || a[1] > INT32_MAX || a[2] > INT32_MAX || !zero_tail(a, 3)) return CABI_STATUS_INVALID_ARGUMENT;
+            return p->console_set_cursor(p->context, a[0], (uint32_t)a[1], (uint32_t)a[2]);
+        case CABI_CALL_CONSOLE_EDIT_CONTROL:
+            if (!editing_available(p)) return CABI_STATUS_NOT_SUPPORTED;
+            if (!a[0] || a[1] > CABI_CONSOLE_EDIT_MAX || !zero_tail(a, 2)) return CABI_STATUS_INVALID_ARGUMENT;
+            return p->console_edit_control(p->context, a[0], (uint32_t)a[1]);
         case CABI_CALL_PROCESS_GET_ID: {
             if (!p->process_get_id) return CABI_STATUS_NOT_SUPPORTED;
             if (!zero_tail(a, 1)) return CABI_STATUS_INVALID_ARGUMENT;

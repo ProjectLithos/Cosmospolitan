@@ -2,6 +2,7 @@
 #if ARCH_X64
 using System;
 using System.Buffers.Binary;
+using Cosmospolitan.Shell;
 using Cosmos.Kernel.Contracts.Abi;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.Scheduler;
@@ -17,19 +18,12 @@ internal sealed partial class OfflineAddressSpace
             if (request[4] != 16 || !CabiZeroTail(request, 5)) { return CabiNumbers.StatusInvalidArgument; }
             Span<byte> style = stackalloc byte[16];
             if (!CopyCabiBuffer(request[3], style, false)) { return CabiNumbers.StatusInvalidAddress; }
-            if (BinaryPrimitives.ReadUInt32LittleEndian(style) != 16 || BinaryPrimitives.ReadUInt64LittleEndian(style.Slice(8)) != 0)
+            if (BinaryPrimitives.ReadUInt32LittleEndian(style) != 16 || BinaryPrimitives.ReadUInt32LittleEndian(style.Slice(12)) != 0 ||
+                !CabiShellEditingProtocol.TryColor(BinaryPrimitives.ReadUInt32LittleEndian(style.Slice(4)), out global::System.ConsoleColor foreground) ||
+                !CabiShellEditingProtocol.TryColor(BinaryPrimitives.ReadUInt32LittleEndian(style.Slice(8)), out global::System.ConsoleColor background))
             { return CabiNumbers.StatusNotSupported; }
-            global::System.ConsoleColor? color = BinaryPrimitives.ReadUInt32LittleEndian(style.Slice(4)) switch
-            {
-                0x55ff55 => global::System.ConsoleColor.Green,
-                0x55ffff => global::System.ConsoleColor.Cyan,
-                0xff5555 => global::System.ConsoleColor.Red,
-                0xffffff => global::System.ConsoleColor.White,
-                _ => null,
-            };
-            if (!color.HasValue) { return CabiNumbers.StatusNotSupported; }
-            global::System.Console.ForegroundColor = color.Value;
-            global::System.Console.BackgroundColor = global::System.ConsoleColor.Black;
+            global::System.Console.ForegroundColor = foreground;
+            global::System.Console.BackgroundColor = background;
             return CabiNumbers.StatusOk;
         }
         if (request[4] == 0 || request[4] > 1024 || !CabiZeroTail(request, 6))

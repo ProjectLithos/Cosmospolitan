@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- This is the actual shared managed application assembly. Ordinary build
+       produces IL, NOT a runnable CABI ELF. A user-mode runtime kit must
+       provide the freestanding AOT/link step; Linux NativeAOT is not that kit. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Cosmospolitan.ManagedShell</AssemblyName>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <Import Project="../../src/Common/Shell/Userland/CommonShell.Userland.props" />
+  <Target Name="RejectHostNativePublish" BeforeTargets="PrepareForPublish;Publish">
+    <Error Text="ManagedShell is a CABI application assembly. Do not publish a host executable. Compile it with a compatible freestanding runtime kit, then use build_cabi.py." />
+  </Target>
+</Project>

@@ -66,6 +66,12 @@
     </ItemGroup>
   </Target>
 
+  <!-- Shared line editor: identical source for kernel console and future userland binding. -->
+  <ItemGroup>
+    <Compile Include="../../../Shell/Core/ShellLineEditor.cs" Link="Shared/Shell/ShellLineEditor.cs" />
+    <Compile Include="../../../Shell/Userland/CabiShellEditingProtocol.cs" Link="Shared/Shell/CabiShellEditingProtocol.cs" />
+  </ItemGroup>
+
   <!-- Multi-arch packaging support -->
   <Import Project="../../../Directory.MultiArch.targets" />
 

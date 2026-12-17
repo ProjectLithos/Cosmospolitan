@@ -15,6 +15,12 @@
     <PackageReference Include="Cosmos.Kernel.System" />
   </ItemGroup>
 
+  <!-- The common Shell is compiled into this kernel; a future userland host
+       consumes these exact sources, not a second dispatcher or parser. -->
+  <ItemGroup>
+    <Compile Include="../../src/Common/Shell/Core/*.cs" Link="Shell/Common/%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <!-- The FTP server behind the ftpd command (CosmosOS/Cosmos.Network.Ftp). A
        clone of that repository next to this one is built from source, so a
        change to the server can be tried in the DevKernel before it is

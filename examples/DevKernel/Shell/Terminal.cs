@@ -1,80 +1,31 @@
 using System;
+using Cosmospolitan.Shell;
 
 namespace DevKernel.Shell;
 
-/// <summary>Shared semantic colours for shell commands and prompts.</summary>
+/// <summary>Compatibility facade for existing command handlers.</summary>
 internal static class Terminal
 {
-    public const int LabelColumnWidth = 14;
-    private const string LineIndent = "  ";
-    private const string PromptSeparator = ":";
-    private const string PromptSigil = "$ ";
-
-    /// <summary>Write a coloured line without changing the caller's colour.</summary>
-    private static void WriteLine(string message, ConsoleColor colour)
-    {
-        ConsoleColor previous = Console.ForegroundColor;
-        try
-        {
-            Console.ForegroundColor = colour;
-            Console.WriteLine(message);
-        }
-        finally
-        {
-            Console.ForegroundColor = previous;
-        }
-    }
-
-    public static void Header(string title) => WriteLine(title, ConsoleColor.Cyan);
-    public static void Info(string message) => WriteLine(message, ConsoleColor.Cyan);
-    public static void Hint(string message) => WriteLine(message, ConsoleColor.Gray);
-    public static void Error(string message) => WriteLine(message, ConsoleColor.Red);
-    public static void Success(string message) => WriteLine(message, ConsoleColor.Green);
-    public static void Warning(string message) => WriteLine(message, ConsoleColor.Yellow);
-    public static void Muted(string message) => WriteLine(message, ConsoleColor.DarkGray);
-
+    internal static ShellTerminal Shared { get; } = new(new KernelShellConsole());
+    public const int LabelColumnWidth = ShellTerminal.LabelColumnWidth;
+    public static void Header(string title) => Shared.Header(title);
+    public static void Info(string message) => Shared.Info(message);
+    public static void Hint(string message) => Shared.Hint(message);
+    public static void Error(string message) => Shared.Error(message);
+    public static void Success(string message) => Shared.Success(message);
+    public static void Warning(string message) => Shared.Warning(message);
+    public static void Muted(string message) => Shared.Muted(message);
     public static void InfoLine(string label, string value) => InfoLine(label, value, LabelColumnWidth);
+    public static void InfoLine(string label, string value, int labelWidth) => StatusLine(label, value, ConsoleColor.Cyan, labelWidth);
+    public static void StatusLine(string label, string value, ConsoleColor valueColor) => StatusLine(label, value, valueColor, LabelColumnWidth);
+    public static void StatusLine(string label, string value, ConsoleColor valueColor, int labelWidth) => Shared.StatusLine(label, value, valueColor, labelWidth);
+    public static void WritePrompt(string prompt, string cwd) => Shared.WritePrompt(prompt, cwd);
 
-    public static void InfoLine(string label, string value, int labelWidth) =>
-        StatusLine(label, value, ConsoleColor.Cyan, labelWidth);
-
-    public static void StatusLine(string label, string value, ConsoleColor valueColor) =>
-        StatusLine(label, value, valueColor, LabelColumnWidth);
-
-    public static void StatusLine(string label, string value, ConsoleColor valueColor, int labelWidth)
+    private sealed class KernelShellConsole : IShellConsole
     {
-        ConsoleColor previous = Console.ForegroundColor;
-        try
-        {
-            Console.ForegroundColor = ConsoleColor.Gray;
-            Console.Write(LineIndent);
-            Console.Write(label.PadRight(labelWidth));
-            Console.ForegroundColor = valueColor;
-            Console.WriteLine(value);
-        }
-        finally
-        {
-            Console.ForegroundColor = previous;
-        }
-    }
-
-    public static void WritePrompt(string prompt, string cwd)
-    {
-        ConsoleColor previous = Console.ForegroundColor;
-        try
-        {
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.Write(prompt);
-            Console.ForegroundColor = ConsoleColor.White;
-            Console.Write(PromptSeparator);
-            Console.ForegroundColor = ConsoleColor.Blue;
-            Console.Write(cwd);
-            Console.ForegroundColor = ConsoleColor.White;
-            Console.Write(PromptSigil);
-        }
-        finally
-        {
-            Console.ForegroundColor = previous;
-        }
+        public ConsoleColor ForegroundColor { get => Console.ForegroundColor; set => Console.ForegroundColor = value; }
+        public ConsoleColor BackgroundColor { get => Console.BackgroundColor; set => Console.BackgroundColor = value; }
+        public void Write(string text) => Console.Write(text);
+        public void WriteLine(string text) => Console.WriteLine(text);
     }
 }

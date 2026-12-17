@@ -50,6 +50,10 @@ public static class CabiNumbers
     public const uint CallConsoleGetStyle = 0x0303;
     public const uint CallConsoleClear = 0x0304;
     public const uint CallConsoleGetSize = 0x0305;
+    public const uint CallConsoleReadKey = 0x0306;
+    public const uint CallConsoleGetCursor = 0x0307;
+    public const uint CallConsoleSetCursor = 0x0308;
+    public const uint CallConsoleEditControl = 0x0309;
     public const uint CallFileOpen = 0x0400;
     public const uint CallFileRead = 0x0401;
     public const uint CallFileWrite = 0x0402;
@@ -87,6 +91,7 @@ public static class CabiNumbers
     public const ulong FeatureTls = 1UL << 7;
     public const ulong FeatureManagedRuntime = 1UL << 8;
     public const ulong FeatureConsoleRead = 1UL << 9;
+    public const ulong FeatureConsoleEditing = 1UL << 10;
     public const uint ArchitectureX64 = 1;
     public const uint ArchitectureArm64 = 2;
 }

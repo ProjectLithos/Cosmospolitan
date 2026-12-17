@@ -105,6 +105,15 @@ internal sealed partial class OfflineAddressSpace
             exit = 1;
             return CabiNumbers.StatusOk;
         }
+        // This draft provider is only reachable for a future admitted program
+        // whose negotiated profile contains ConsoleEditing. The approved C
+        // bootstrap does not request it; its feature mask and entry stay unchanged.
+        if (_cabiShellLive && (process.Application.RequiredFeatures & CabiNumbers.FeatureConsoleEditing) != 0 &&
+            operation is CabiNumbers.CallConsoleReadKey or CabiNumbers.CallConsoleGetCursor or CabiNumbers.CallConsoleSetCursor or CabiNumbers.CallConsoleEditControl)
+        {
+            bool permitted = operation == CabiNumbers.CallConsoleReadKey ? handles.CanRead(request[2]) : handles.CanWrite(request[2]);
+            return permitted ? DispatchShellEditing(operation, request) : CabiNumbers.StatusBadHandle;
+        }
         if (input && operation == CabiNumbers.CallConsoleRead)
         {
             return handles.CanRead(request[2]) ? (_cabiShellLive ? DispatchShellInput(request) : DispatchCabiInput(request)) : CabiNumbers.StatusBadHandle;

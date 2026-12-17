@@ -32,6 +32,12 @@ typedef struct {
     int64_t (*process_spawn)(void *, const cabi_spawn_header *, const uint8_t *, size_t, uint64_t *);
     int64_t (*process_wait)(void *, uint64_t, uint64_t, cabi_wait_result *);
     int64_t (*process_get_id)(void *, uint64_t *);
+    /* Optional draft structured console profile. Providers own typed handle
+     * checks, blocking wait and current screen bounds; no raw user pointers. */
+    int64_t (*console_read_key)(void *, uint64_t, uint64_t, cabi_console_key *);
+    int64_t (*console_get_cursor)(void *, uint64_t, cabi_console_cursor *);
+    int64_t (*console_set_cursor)(void *, uint64_t, uint32_t, uint32_t);
+    int64_t (*console_edit_control)(void *, uint64_t, uint32_t);
 } cabi_provider;
 
 /* One entry from a trusted architecture trap; all six slots are u64. */

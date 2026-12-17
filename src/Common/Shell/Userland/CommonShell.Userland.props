@@ -1,0 +1,14 @@
+<Project>
+  <!-- Source-link the same Shell Core and the CABI bindings into a managed
+       userland application. The platform runtime owns native shim linkage.
+       Host tests use this import but never execute cabi_shell_trap.c. -->
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../Core/*.cs" Link="Shell/Core/%(Filename)%(Extension)" />
+    <Compile Include="$(MSBuildThisFileDirectory)*.cs" Link="Shell/Userland/%(Filename)%(Extension)" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../Kernel/Cosmos.Kernel.Contracts/Abi/CabiNumbers.g.cs" Link="Shell/CabiNumbers.g.cs" />
+    <None Include="$(MSBuildThisFileDirectory)Native/cabi_shell_trap.c" Link="Shell/Native/cabi_shell_trap.c" />
+  </ItemGroup>
+</Project>

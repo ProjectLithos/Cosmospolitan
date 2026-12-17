@@ -27,6 +27,14 @@ typedef struct {
     uint32_t size, foreground, background, flags;
 } cabi_console_style;
 
+/* Draft ConsoleEditing profile, fixed-width and independent of scan codes. */
+typedef struct { uint32_t key, character; } cabi_console_key;
+typedef struct { uint32_t size, cols, rows, left, top, flags; } cabi_console_cursor;
+#define CABI_CONSOLE_KEY_MAX 11u
+#define CABI_CONSOLE_EDIT_MAX 5u
+_Static_assert(sizeof(cabi_console_key)==8 && offsetof(cabi_console_key,character)==4, "ConsoleKey layout");
+_Static_assert(sizeof(cabi_console_cursor)==24 && offsetof(cabi_console_cursor,flags)==20, "ConsoleCursor layout");
+
 typedef struct {
     uint32_t size;
     uint16_t major, minor;
