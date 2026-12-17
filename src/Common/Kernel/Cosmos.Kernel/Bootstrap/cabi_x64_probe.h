@@ -14,6 +14,10 @@
 #define CABI_CONSOLE_PHASE 16u
 #define CABI_INPUT_PHASE 32u
 #define CABI_INPUT_LENGTH 261u
+#define CABI_PROCESS_PHASE 48u
+#define CABI_PROCESS_LENGTH 234u
+int cabi_process_code_valid(const uint8_t *code,size_t size);
+int cabi_process_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
 int cabi_input_code_valid(const uint8_t *code,size_t size);
 int cabi_input_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
 int cabi_console_code_valid(const uint8_t *code,size_t size);

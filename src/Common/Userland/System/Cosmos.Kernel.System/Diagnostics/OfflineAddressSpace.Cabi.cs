@@ -48,10 +48,15 @@ internal sealed partial class OfflineAddressSpace
 
     // The caller retains the source, but validation and copying operate on
     // the same private snapshot. Only supervisor aliases are used here.
-    internal static unsafe long PrepareCabiImage(byte[] executable, byte[] name,
-        out ulong entry, out ulong stack, out ulong startup, out ulong pages)
+    internal static long PrepareCabiImage(byte[] executable, byte[] name,
+        out ulong entry, out ulong stack, out ulong startup, out ulong pages) =>
+        PrepareCabiImageCore(executable, name, out entry, out stack, out startup, out pages, out _, out _);
+
+    private static unsafe long PrepareCabiImageCore(byte[] executable, byte[] name,
+        out ulong entry, out ulong stack, out ulong startup, out ulong pages, out ulong pid, out int exitCode)
     {
-        entry = stack = startup = pages = 0;
+        entry = stack = startup = pages = pid = 0;
+        exitCode = 0;
         if (executable.Length == 0 || executable.Length > CabiMaxFile || name.Length == 0 || name.Length > 1024)
         {
             return CabiNumbers.StatusInvalidArgument;
@@ -137,6 +142,7 @@ internal sealed partial class OfflineAddressSpace
                 return CabiNumbers.StatusIoError;
             }
             // Only the fixed console fixture receives a scoped stdout handle.
+            bool childTest = command.AsSpan().SequenceEqual("cabi-process-fixture.elf"u8);
             bool input = command.AsSpan().SequenceEqual("cabi-input-fixture.elf"u8);
             bool console = input || command.AsSpan().SequenceEqual("cabi-console-fixture.elf"u8);
             if (console)
@@ -174,9 +180,10 @@ internal sealed partial class OfflineAddressSpace
             entry = plan[0]; stack = plan[1]; startup = plan[2]; pages = space._account.Pages;
             // Do not place an application root in the diagnostic root slots.
             // Once registered, only the process lifecycle owns these frames.
+            ApplicationLaunchContext application = new(root.Physical, registers, console, input);
             ProcessRecord candidate = new(space._account, 0, 0, 0)
             {
-                Application = new ApplicationLaunchContext(root.Physical, registers),
+                Application = application,
             };
             if (!SchedulerManager.RegisterProcess(candidate))
             {
@@ -189,11 +196,16 @@ internal sealed partial class OfflineAddressSpace
                 return CabiNumbers.StatusIoError;
             }
 
+            pid = candidate.Id;
             // Explicit diagnostic selection; native entry also verifies the
             // complete RX page and each expected instruction boundary.
-            if (console || command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8))
+            if (childTest || console || command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8))
             {
-                result = space.CheckHardwareCabi(candidate, plan, console, input);
+                result = space.CheckHardwareCabi(candidate, plan, console, input, childTest);
+                if (result == CabiNumbers.StatusOk)
+                {
+                    exitCode = unchecked((int)application.DeferredCall[21]);
+                }
             }
             else
             {

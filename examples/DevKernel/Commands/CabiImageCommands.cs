@@ -15,7 +15,7 @@ internal static class CabiImageCommands
         shell.Register("Tests", new ShellCommand
         {
             Name = "cabiimage",
-            Usage = "cabiimage [--live | --console | --input | file.elf]",
+            Usage = "cabiimage [--live | --console | --input | --process | file.elf]",
             Description = "Prepare an application image; --live runs only the fixed hardware diagnostic",
             MaxArgs = 1,
             Execute = static (context, args) => Run(context, args),
@@ -29,15 +29,16 @@ internal static class CabiImageCommands
             Terminal.Error("Administrator access required.");
             return;
         }
+        bool childTest = args.Count == 1 && args[0] == "--process";
         bool input = args.Count == 1 && args[0] == "--input";
         bool console = args.Count == 1 && args[0] == "--console";
-        bool live = input || console || (args.Count == 1 && args[0] == "--live");
-        string name = input ? "cabi-input-fixture.elf" : console ? "cabi-console-fixture.elf" : live ? "cabi-hardware-fixture.elf" :
+        bool live = childTest || input || console || (args.Count == 1 && args[0] == "--live");
+        string name = childTest ? "cabi-process-fixture.elf" : input ? "cabi-input-fixture.elf" : console ? "cabi-console-fixture.elf" : live ? "cabi-hardware-fixture.elf" :
             args.Count == 0 ? "cabi-image-fixture.elf" : context.ResolveNormalized(args[0]);
         byte[] image;
         if (live || args.Count == 0)
         {
-            image = Fixture(live, console, input);
+            image = Fixture(live, console, input, childTest);
         }
         else
         {
@@ -71,7 +72,7 @@ internal static class CabiImageCommands
             out ulong entry, out ulong stack, out ulong startup, out ulong pages);
         if (status == 0)
         {
-            Terminal.Success(input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
+            Terminal.Success(childTest ? "CABI process fixture: 6 parent + 3 child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
                 "CABI image registered and retired (not executed).");
             Terminal.InfoLine("Entry", entry.ToString("X16"));
             Terminal.InfoLine("Stack top", stack.ToString("X16"));
@@ -122,7 +123,7 @@ internal static class CabiImageCommands
     // A minimal ELF64 with RX code, RW data/BSS, an ABI note and NX stack.
     // The default fixture is never executed. The opt-in variant contains a
     // bounded, integer-only sequence independently checked by native entry.
-    private static byte[] Fixture(bool live, bool console, bool input)
+    private static byte[] Fixture(bool live, bool console, bool input, bool childTest)
     {
         byte[] file = new byte[0x3000];
         file[0] = 0x7f; file[1] = 69; file[2] = 76; file[3] = 70;
@@ -139,14 +140,41 @@ internal static class CabiImageCommands
         ulong address = live ? 0x400000000000UL : 0x400000UL;
         U16(16, 2); U16(18, 62); U32(20, 1); U64(24, address); U64(32, 64);
         U16(52, 64); U16(54, 56); U16(56, 4);
-        Ph(0, 1, 5, 0x1000, address, input ? 261UL : console ? 165UL : live ? 58UL : 2UL, 4096, 4096);
+        Ph(0, 1, 5, 0x1000, address, childTest ? 234UL : input ? 261UL : console ? 165UL : live ? 58UL : 2UL, 4096, 4096);
         Ph(1, 1, 6, 0x2000, address + 0x2000, 3, 8192, 4096);
         Ph(2, 4, 4, 0x300, 0, 52, 52, 4);
         Ph(3, 0x6474e551, 6, 0, 0, 0, 0, 16);
         U32(0x300, 14); U32(0x304, 24); U32(0x308, 1);
         Encoding.UTF8.GetBytes("Cosmospolitan").AsSpan().CopyTo(file.AsSpan(0x30c));
         U32(0x31c, 24); U16(0x320, 1); U64(0x324, 1);
-        if (input)
+        if (childTest)
+        {
+            ReadOnlySpan<byte> program = new byte[]
+            {
+                0x48, 0x8d, 0x3d, 0xb1, 0x00, 0x00, 0x00, 0xbe, 0x32, 0x00, 0x00, 0x00,
+                0x48, 0xba, 0x00, 0xf0, 0xff, 0xff, 0xff, 0x7f, 0x00, 0x00, 0xb8, 0x02,
+                0x01, 0x00, 0x00, 0x0f, 0x05, 0x48, 0x83, 0xf8, 0xf7, 0x0f, 0x85, 0x8d,
+                0x00, 0x00, 0x00, 0x48, 0x8d, 0x54, 0x24, 0xf8, 0xb8, 0x02, 0x01, 0x00,
+                0x00, 0x0f, 0x05, 0x48, 0x85, 0xc0, 0x75, 0x7c, 0x48, 0x8b, 0x7c, 0x24,
+                0xf8, 0x48, 0x83, 0xff, 0x03, 0x75, 0x71, 0x31, 0xf6, 0x48, 0x8d, 0x54,
+                0x24, 0xe0, 0x41, 0xba, 0x10, 0x00, 0x00, 0x00, 0xb8, 0x03, 0x01, 0x00,
+                0x00, 0x0f, 0x05, 0x48, 0x85, 0xc0, 0x75, 0x58, 0x83, 0x7c, 0x24, 0xe0,
+                0x10, 0x75, 0x51, 0x83, 0x7c, 0x24, 0xe4, 0x01, 0x75, 0x4a, 0x83, 0x7c,
+                0x24, 0xe8, 0x2a, 0x75, 0x43, 0x83, 0x7c, 0x24, 0xec, 0x00, 0x75, 0x3c,
+                0x31, 0xf6, 0x31, 0xd2, 0x45, 0x31, 0xd2, 0xb8, 0x01, 0x00, 0x00, 0x00,
+                0x0f, 0x05, 0x48, 0x85, 0xc0, 0x75, 0x29, 0x48, 0x8d, 0x54, 0x24, 0xe0,
+                0x41, 0xba, 0x10, 0x00, 0x00, 0x00, 0xb8, 0x03, 0x01, 0x00, 0x00, 0x0f,
+                0x05, 0x48, 0x83, 0xf8, 0xfc, 0x75, 0x11, 0xbf, 0x2a, 0x00, 0x00, 0x00,
+                0x31, 0xd2, 0x45, 0x31, 0xd2, 0xb8, 0x00, 0x01, 0x00, 0x00, 0x0f, 0x05,
+                0x0f, 0x0b, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x43, 0x61, 0x62, 0x69,
+                0x43, 0x68, 0x69, 0x6c, 0x64, 0x00,
+            };
+            program.CopyTo(file.AsSpan(0x1000));
+        }
+        else if (input)
         {
             ReadOnlySpan<byte> program = new byte[]
             {

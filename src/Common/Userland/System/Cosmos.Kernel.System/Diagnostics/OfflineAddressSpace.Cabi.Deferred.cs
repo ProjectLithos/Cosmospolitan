@@ -30,7 +30,7 @@ internal sealed partial class OfflineAddressSpace
     // adapter. A live worker will need a scheduler-held lifetime reference,
     // stable mapping lease, authenticated thread identity and a safe trap gate.
     // All byte output uses the existing full-range preflight and supervisor aliases.
-    private long DispatchPreparedCabi(ProcessRecord process, ReadOnlySpan<ulong> request, out int exit, bool console = false, bool input = false)
+    private long DispatchPreparedCabi(ProcessRecord process, ReadOnlySpan<ulong> request, out int exit, bool console = false, bool input = false, bool childTest = false)
     {
         exit = 0;
         if (process.Account != _account || process.Application == null || process.Stopping ||
@@ -41,6 +41,16 @@ internal sealed partial class OfflineAddressSpace
 
         // request[0] is the private generation, [1] the operation, [2..7] arguments.
         ulong operation = request[1];
+        ApplicationHandles handles = process.Application.Handles;
+        if (operation == CabiNumbers.CallHandleClose)
+        {
+            if (!CabiZeroTail(request, 3)) { return CabiNumbers.StatusInvalidArgument; }
+            return handles.Close(request[2]) ? CabiNumbers.StatusOk : CabiNumbers.StatusBadHandle;
+        }
+        if (childTest && (operation == CabiNumbers.CallProcessSpawn || operation == CabiNumbers.CallProcessWait))
+        {
+            return DispatchCabiProcess(process, handles, operation, request);
+        }
         if (operation == CabiNumbers.CallAbiQuery)
         {
             if (!CabiZeroTail(request, 4)) { return CabiNumbers.StatusInvalidArgument; }
@@ -76,15 +86,15 @@ internal sealed partial class OfflineAddressSpace
         }
         if (input && operation == CabiNumbers.CallConsoleRead)
         {
-            return DispatchCabiInput(request);
+            return handles.CanRead(request[2]) ? DispatchCabiInput(request) : CabiNumbers.StatusBadHandle;
         }
         if (input && operation == CabiNumbers.CallConsoleGetSize)
         {
-            return DispatchCabiSize(request);
+            return handles.CanWrite(request[2]) ? DispatchCabiSize(request) : CabiNumbers.StatusBadHandle;
         }
         if (console && (operation == CabiNumbers.CallConsoleWrite || operation == CabiNumbers.CallConsoleSetStyle))
         {
-            return DispatchCabiConsole(operation, request);
+            return handles.CanWrite(request[2]) ? DispatchCabiConsole(operation, request) : CabiNumbers.StatusBadHandle;
         }
         return CabiNumbers.StatusNotSupported;
     }
