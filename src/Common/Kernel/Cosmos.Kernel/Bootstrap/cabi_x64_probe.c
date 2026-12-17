@@ -1,6 +1,7 @@
-/* BSD-3-Clause. A bounded SYSCALL/IRETQ proof, exclusively for a fixed fixture.
+/* BSD-3-Clause. Scoped SYSCALL/IRETQ execution of exactly approved images.
  * Unlike the production entry seam this does not swap GS or schedule user code.
- * Kernel GS remains installed throughout; the fixture never accesses GS or SIMD.
+ * Kernel GS remains installed throughout. Only exact approved code is admitted.
+ * The approved Shell profile uses a private FXSAVE pair for x87/SSE state.
  * Ordinary fixed probes keep interrupts disabled. The explicit IRQ variant
  * escapes to the original kernel context before replaying the interrupt. No C or managed service is invoked in the user-root window.
  * NMI/MC/DF use private emergency IST stacks and native fail-stop gates
@@ -211,6 +212,23 @@ int cabi_irq_resume_valid(const cabi_x64_frame *f,const cabi_irq_continuation *s
         if(f->rip==CABI_PROBE_BASE+instructions[i])return 1;
     return 0;
 }
+/* Approved Shell build: initial frame, two real syscall return sites, and
+ * hardware-captured interrupt continuation. The kernel verifies the complete
+ * ELF snapshot before mapping, and owns the immutable RX mappings. */
+int cabi_shell_frame_valid(const cabi_x64_frame *f,const cabi_irq_continuation *irq,unsigned phase,int captured)
+{
+    if(!f || !irq || (captured!=0 && captured!=1) ||
+       f->rsp<CABI_PROBE_STACK-16u*4096u || f->rsp>CABI_PROBE_STACK ||
+       f->rip<CABI_SHELL_BASE || f->rip>=(CABI_SHELL_BASE+CABI_SHELL_CODE_BYTES))return 0;
+    if(!captured && !phase && !irq->vector){
+        return f->rip==CABI_SHELL_BASE && f->rsp==CABI_PROBE_STACK &&
+            f->rdi==CABI_PROBE_START && !f->rax && !f->cs && !f->ss && f->flags==0x202u;
+    }
+    if(f->ss<11 || f->ss>UINT16_MAX || (f->ss&7u)!=3 ||
+       f->cs!=f->ss+8 || f->cs>UINT16_MAX || (f->flags&0x202u)!=0x202u)return 0;
+    if(!captured && irq->vector){return irq->vector>=32 && irq->vector<256 && irq->phase==phase;}
+    return !irq->vector && (f->rip==CABI_SHELL_EXIT_RETURN || f->rip==CABI_SHELL_TRAP_RETURN);
+}
 /* The ordinary kernel root has no VM13 diagnostic mapping. Build a new
  * shadow root only when BOTH fixture slots are vacant. An occupied slot
  * is a genuine conflict; never replace an existing kernel mapping.
@@ -308,7 +326,10 @@ __asm__(
 ".text\n.p2align 4\n.global cabi_probe_enter\ncabi_probe_enter:\n"
 "push %rbp; push %rbx; push %r12; push %r13; push %r14; push %r15\n"
 "mov %rsp,0(%rdi); xor %eax,%eax; mov %ss,%ax; mov %rax,8(%rdi)\n"
-"mov %rdi,%gs:32; lea -144(%rdi),%rsp\n"
+/* Optional FXSAVE pair, wholly supervisor-owned. No C code between
+ * loading user x87/SSE and IRET, or between capture and restoring kernel. */
+"mov 56(%rdi),%rax; test %rax,%rax; jz 7f; fxsave64 (%rax); fxrstor64 512(%rax)\n"
+"7: mov %rdi,%gs:32; lea -144(%rdi),%rsp\n"
 "pop %r15; pop %r14; pop %r13; pop %r12; pop %rbp; pop %rbx; pop %r9; pop %r8\n"
 "pop %r10; pop %rdx; pop %rsi; pop %rdi; pop %rax; mov %gs:32,%rcx; mov 40(%rcx),%r11; mov 32(%rcx),%rcx; iretq\n"
 ".global cabi_probe_gate\ncabi_probe_gate:\n"
@@ -327,7 +348,8 @@ __asm__(
 ".global cabi_probe_fault\ncabi_probe_fault:\npushq $0\n"
 ".global cabi_probe_fault_error\ncabi_probe_fault_error:\n"
 "cld; testb $3,16(%rsp); jz 9f; lea 48(%rsp),%rax; mov $2,%edx\n"
-"8: movq $0,%gs:32; mov 8(%rax),%rcx; mov %cx,%ss; mov 0(%rax),%rsp\n"
+"8: mov 56(%rax),%rcx; test %rcx,%rcx; jz 6f; fxsave64 512(%rcx); fxrstor64 (%rcx)\n"
+"6: movq $0,%gs:32; mov 8(%rax),%rcx; mov %cx,%ss; mov 0(%rax),%rsp\n"
 "pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx; pop %rbp; mov %edx,%eax; ret\n"
 ".global cabi_probe_emergency\ncabi_probe_emergency:\n"
 "9: cli; hlt; jmp 9b\n"
@@ -345,22 +367,21 @@ static int physical(uint64_t p,uint64_t offset,unsigned bits){return p && !(p&~C
 static void bytes_copy(void *d,const void *s,size_t n){volatile uint8_t *dst=d;const volatile uint8_t *src=s;for(size_t i=0;i<n;i++)dst[i]=src[i];}
 static void gate_set(struct gate *g,void (*target)(void),uint16_t cs){uint64_t a=(uintptr_t)target;*g=(struct gate){(uint16_t)a,cs,0,0x8e,(uint16_t)(a>>16),(uint32_t)(a>>32),0};}
 static void fatal(void){for(;;)__asm__ volatile("cli; hlt":::"memory");}
-static const uint8_t *code_page(const uint64_t *root,uint64_t offset,unsigned bits)
+static const uint8_t *code_page_at(const uint64_t *root,uint64_t offset,unsigned bits,uint64_t address)
 {
-    /* Fixed code is at the first leaf of slot 128; intermediate pointers
-     * must be ordinary user tables, never large-page or kernel aliases. */
-    uint64_t v=root[128];
+    /* Intermediate pointers must be ordinary user tables, not large pages. */
+    uint64_t v=root[(address>>39)&511u];
     for(unsigned i=0;i<3;i++){
         uint64_t p=v&CABI_PROBE_MASK;
         if(!physical(p,offset,bits) || (v&~(CABI_PROBE_MASK|UINT64_C(0x20)))!=7) return 0;
-        v=((const uint64_t *)(uintptr_t)(offset+p))[0];
+        v=((const uint64_t *)(uintptr_t)(offset+p))[(address>>(30u-9u*i))&511u];
     }
     uint64_t p=v&CABI_PROBE_MASK;
     return physical(p,offset,bits) && (v&~(CABI_PROBE_MASK|UINT64_C(0x20)))==5?(const uint8_t *)(uintptr_t)(offset+p):0;
 }
-static uint32_t probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,cabi_irq_continuation *irq)
+static uint32_t probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,cabi_irq_continuation *irq,int shell)
 {
-    if(irq ? (irq->vector ? !cabi_irq_resume_valid(frame,irq,phase) : !cabi_irq_frame_valid(frame,phase,0)) :
+    if(shell ? !cabi_shell_frame_valid(frame,irq,phase,0) : irq ? (irq->vector ? !cabi_irq_resume_valid(frame,irq,phase) : !cabi_irq_frame_valid(frame,phase,0)) :
         !selected_frame_valid(frame,phase,0))return 20;
     uint64_t flags;__asm__ volatile("pushfq; pop %0; cli":"=r"(flags)::"memory");
     uint32_t result=21,cpu=UINT32_MAX;
@@ -422,15 +443,23 @@ static uint32_t probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *
     const uint64_t *kernel=(const uint64_t *)(uintptr_t)(offset+old);
     kernel_slot128=kernel[128];kernel_slot255=kernel[255];
     user_slot128=user[128];user_slot255=user[255];
-    result=cabi_probe_merge_status((uint64_t *)(void *)w,kernel,user);
+    result=shell?cabi_merge_application_root((uint64_t *)(void *)w,kernel,user):cabi_probe_merge_status((uint64_t *)(void *)w,kernel,user);
     if(result)goto done;
-    const uint8_t *code=code_page(user,offset,bits);
-    result=37;
-    if(!code)goto done;
-    result=42;
-    if(!(irq?cabi_irq_code_valid(code,4096):phase>=CABI_PROCESS_PHASE?cabi_process_code_valid(code,4096):
-        phase>=CABI_INPUT_PHASE?cabi_input_code_valid(code,4096):
-        phase>=CABI_CONSOLE_PHASE?cabi_console_code_valid(code,4096):cabi_probe_code_valid(code,4096)))goto done;
+    if(shell){
+        result=37;
+        /* Check both immutable RX leaves on every activation. The complete
+         * image bytes are independently admitted by the kernel caller. */
+        if(!code_page_at(user,offset,bits,CABI_SHELL_BASE) ||
+           !code_page_at(user,offset,bits,(CABI_SHELL_BASE+4096u)))goto done;
+    }else{
+        const uint8_t *code=code_page_at(user,offset,bits,CABI_PROBE_BASE);
+        result=37;
+        if(!code)goto done;
+        result=42;
+        if(!(irq?cabi_irq_code_valid(code,4096):phase>=CABI_PROCESS_PHASE?cabi_process_code_valid(code,4096):
+            phase>=CABI_INPUT_PHASE?cabi_input_code_valid(code,4096):
+            phase>=CABI_CONSOLE_PHASE?cabi_console_code_valid(code,4096):cabi_probe_code_valid(code,4096)))goto done;
+    }
     bytes_copy(g,liveg,(size_t)gd.limit+1);bytes_copy(table,(const void *)(uintptr_t)id.base,4096);
     bytes_copy(tss,(const void *)(uintptr_t)oldtss,104);
     result=25;
@@ -482,6 +511,21 @@ static uint32_t probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *
     anchor->rcx=irq && irq->vector?irq->rcx:0;
     anchor->r11=irq && irq->vector?irq->r11:0;
     anchor->vector=0;anchor->reserved=0;
+    if(shell){
+        uint64_t cr0;__asm__ volatile("mov %%cr0,%0":"=r"(cr0));
+        /* FXSAVE covers this approved SSE2-only executable; no AVX/TLS
+         * support advertised. Reject disabled FPU or missing OSFXSR. */
+        result=45;
+        if((cr0&12u) || !(cr4&(1u<<9)))goto done;
+        uint8_t *fx=tss+512;
+        if(!phase && !irq->vector){
+            volatile uint8_t *u=fx+512;
+            for(unsigned i=0;i<512;i++)u[i]=0;
+            u[0]=0x7f;u[1]=3; /* x87 control word */
+            u[24]=0x80;u[25]=0x1f; /* default MXCSR */
+        }
+        anchor->reserved=(uintptr_t)fx;
+    }
     struct descriptor_ptr newg={sel.limit,(uintptr_t)g},newid={4095,(uintptr_t)table};
     /* No provider invocation or scheduler call while the temporary root is active. */
     write_msr(0xc0000081u,plan.star);write_msr(0xc0000082u,plan.lstar);write_msr(0xc0000084u,plan.fmask);write_msr(0xc0000080u,plan.efer);
@@ -489,6 +533,12 @@ static uint32_t probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *
     /* Invalidate the fixed user pages even if the old root used global
      * entries at those virtual addresses. No user mapping is global. */
     __asm__ volatile("invlpg (%0); invlpg (%1); invlpg (%2)"::"r"(CABI_PROBE_BASE),"r"(CABI_PROBE_STACK-8),"r"(CABI_PROBE_START):"memory");
+    if(shell){
+        for(uint64_t a=CABI_SHELL_BASE;a<(CABI_SHELL_BASE+CABI_SHELL_IMAGE_BYTES);a+=4096u)
+            __asm__ volatile("invlpg (%0)"::"r"(a):"memory");
+        for(uint64_t a=CABI_PROBE_STACK-16u*4096u;a<CABI_PROBE_STACK;a+=4096u)
+            __asm__ volatile("invlpg (%0)"::"r"(a):"memory");
+    }
     result=cabi_probe_enter(anchor);
     __asm__ volatile("mov %0,%%cr3; lidt %1; ltr %6; lgdt %2; mov %3,%%cr2; mov %4,%%ds; mov %5,%%es"::"r"(old),"m"(id),"m"(gd),"r"(cr2),"r"(ds),"r"(es),"r"(tr):"memory");
     write_msr(0xc0000080u,efer);write_msr(0xc0000081u,star);write_msr(0xc0000082u,lstar);write_msr(0xc0000084u,fmask);
@@ -501,7 +551,7 @@ static uint32_t probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *
     if(result==1){
         bytes_copy(frame,saved,sizeof(*frame));
         if(irq){irq->vector=0;irq->rcx=0;irq->r11=0;irq->phase=0;}
-        if(!(irq?cabi_irq_frame_valid(frame,phase,1):selected_frame_valid(frame,phase,1)))result=27;
+        if(!(shell?cabi_shell_frame_valid(frame,irq,phase,1):irq?cabi_irq_frame_valid(frame,phase,1):selected_frame_valid(frame,phase,1)))result=27;
     }else if(result==3){
         if(!irq || anchor->vector<32 || anchor->vector>=256)fatal();
         unsigned vector=(unsigned)anchor->vector;
@@ -512,7 +562,7 @@ static uint32_t probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *
          * No early EOI; no managed code executes under the user root. */
         void (*replay)(void)=(void(*)(void))(uintptr_t)(cabi_irq_replay_base+4u*(vector-32u));
         replay();
-        if(!cabi_irq_resume_valid(frame,irq,phase))result=27;
+        if(!(shell?cabi_shell_frame_valid(frame,irq,phase,0):cabi_irq_resume_valid(frame,irq,phase)))result=27;
     }
 done:
     __asm__ volatile("push %0; popfq"::"r"(flags):"cc","memory");
@@ -529,7 +579,7 @@ done:
         __cosmos_serial_write(" highStack=0x");__cosmos_serial_write_hex_u64((uint64_t)high(kernel_rsp));
         __cosmos_serial_write("\n");
     }
-    if(result>=37u && result<=42u){
+    if(result>=37u && result<=43u){
         __cosmos_serial_write("[CABI PAGING] reason=0x");__cosmos_serial_write_hex_u64(result);
         __cosmos_serial_write(" kernel128=0x");__cosmos_serial_write_hex_u64(kernel_slot128);
         __cosmos_serial_write(" kernel255=0x");__cosmos_serial_write_hex_u64(kernel_slot255);
@@ -541,11 +591,17 @@ done:
 }
 uint32_t cabi_probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase)
 {
-    return probe_hardware(root,workspace,frame,phase,0);
+    return probe_hardware(root,workspace,frame,phase,0,0);
 }
 uint32_t cabi_probe_hardware_irq(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,cabi_irq_continuation *irq)
 {
     if(!irq || phase>=3)return 20;
-    return probe_hardware(root,workspace,frame,phase,irq);
+    return probe_hardware(root,workspace,frame,phase,irq,0);
+}
+/* Privileged caller must have admitted and pinned the approved Shell image. */
+uint32_t cabi_probe_hardware_shell(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,cabi_irq_continuation *irq)
+{
+    if(!irq)return 20;
+    return probe_hardware(root,workspace,frame,phase,irq,1);
 }
 #endif

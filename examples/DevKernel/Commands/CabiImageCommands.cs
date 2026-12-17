@@ -1,6 +1,8 @@
 // BSD-3-Clause. Temporary developer diagnostic, not an application launcher.
 using System;
 using System.Buffers.Binary;
+using System.IO;
+using Cosmos.Kernel.Contracts.Abi;
 using System.Text;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.FileSystem;
@@ -16,7 +18,7 @@ internal static class CabiImageCommands
         shell.Register("Tests", new ShellCommand
         {
             Name = "cabiimage",
-            Usage = "cabiimage [--live | --irq | --console | --input | --process | --process-system | --system | --install-system | --install-shell | --shell | file.elf]",
+            Usage = "cabiimage [--live | --irq | --console | --input | --process | --process-system | --system | --install-system | --install-shell | --shell | --run-shell | file.elf]",
             Description = "Prepare or run an approved CABI diagnostic; --system reads the protected disk",
             MaxArgs = 1,
             Execute = static (context, args) => Run(context, args),
@@ -47,7 +49,7 @@ internal static class CabiImageCommands
             Log.WriteString("[CABI SHELL INSTALL] " + reason + "\n");
             return;
         }
-        if (args.Count == 1 && args[0] == "--shell")
+        if (args.Count == 1 && (args[0] == "--shell" || args[0] == "--run-shell"))
         {
             if (!SystemCommandStore.TryRead("Shell", out byte[] shellImage, out string reason))
             {
@@ -58,24 +60,56 @@ internal static class CabiImageCommands
             if (!shellImage.AsSpan().SequenceEqual(ApprovedShellImage.Create()))
             {
                 Terminal.Error("Shell.elf differs from the approved build; activation refused.");
+                Terminal.Info("Run cabiimage --install-shell to migrate the exact previous approved Shell.");
                 return;
             }
-            long staged = MemoryDiagnostics.PrepareCabiImage(shellImage, "System:/Command/Shell.elf"u8.ToArray(),
-                out ulong shellEntry, out ulong shellStack, out ulong shellStartup, out ulong shellPages);
+            bool runShell = args[0] == "--run-shell";
+            if (runShell)
+            {
+                // Check the companion before entering the independent Shell.
+                // This is informational only; the asynchronous worker still
+                // reads and independently admits a fresh disk snapshot.
+                if (!SystemCommandStore.TryRead("CabiChild", out byte[] childImage, out string childReason, out long childStatus))
+                {
+                    Terminal.Error("External command unavailable: " + childReason + " (" + childStatus + ")");
+                    if (childStatus == CabiNumbers.StatusNotFound)
+                    {
+                        Terminal.Info("Exit the Shell and run cabiimage --install-system to restore the approved child.");
+                    }
+                    Log.WriteString("[CABI SHELL CHILD PREFLIGHT] status=" + childStatus + " " + childReason + "\n");
+                }
+                else if (!childImage.AsSpan().SequenceEqual(Fixture(true, false, false, false)))
+                {
+                    Terminal.Error("CabiChild.elf differs from the approved build; execution will be refused.");
+                    Log.WriteString("[CABI SHELL CHILD PREFLIGHT] invalid executable\n");
+                }
+                else
+                {
+                    Log.WriteString("[CABI SHELL CHILD PREFLIGHT] approved disk child present\n");
+                }
+            }
+            ulong shellEntry, shellStack, shellStartup, shellPages;
+            long staged = runShell
+                ? MemoryDiagnostics.PrepareCabiSystemProcess(shellImage, ReadSystemChild,
+                    out shellEntry, out shellStack, out shellStartup, out shellPages)
+                : MemoryDiagnostics.PrepareCabiImage(shellImage, "System:/Command/Shell.elf"u8.ToArray(),
+                    out shellEntry, out shellStack, out shellStartup, out shellPages);
             if (staged != 0)
             {
                 Terminal.Error("Shell image preparation failed: " + staged);
                 Log.WriteString("[CABI SHELL] preparation status=" + staged + "\n");
                 return;
             }
-            Terminal.Success("System:/Command/Shell.elf: mapped, launch context prepared, image retired.");
+            Terminal.Success(runShell ? "Independent Shell exited; image retired." :
+                "System:/Command/Shell.elf: mapped, launch context prepared, image retired.");
             Terminal.InfoLine("Bytes", shellImage.Length.ToString());
             Terminal.InfoLine("Entry", shellEntry.ToString("X16"));
             Terminal.InfoLine("Stack top", shellStack.ToString("X16"));
             Terminal.InfoLine("Startup", shellStartup.ToString("X16"));
             Terminal.InfoLine("Owned pages", shellPages.ToString());
-            Terminal.InfoLine("Activation", "Not enabled: preemptible user entry outstanding.");
-            Log.WriteString("[CABI SHELL] prepared disk snapshot bytes=" + shellImage.Length + " pages=" + shellPages + "; not executed\n");
+            Terminal.InfoLine("Activation", runShell ? "Approved independent ELF executed" : "Preparation only");
+            Log.WriteString("[CABI SHELL] disk snapshot bytes=" + shellImage.Length + " pages=" + shellPages +
+                (runShell ? "; executed and retired\n" : "; not executed\n"));
             return;
         }
         bool system = args.Count == 1 && args[0] == "--system";
@@ -209,9 +243,14 @@ internal static class CabiImageCommands
     // by the shell before spawn. No user-controlled path or write access.
     private static byte[]? ReadSystemChild()
     {
-        if (!SystemCommandStore.TryRead("CabiChild", out byte[] image, out string reason))
+        if (!SystemCommandStore.TryRead("CabiChild", out byte[] image, out string reason, out long status, propagateOutOfMemory: true))
         {
-            Log.WriteString("[CABI SYSTEM SPAWN] read refused: " + reason + "\n");
+            Log.WriteString("[CABI SYSTEM SPAWN] read refused: " + status + " " + reason + "\n");
+            // Preserve the trusted reader signature and API registration.
+            // Typed failures travel only across this kernel-internal callback.
+            if (status == CabiNumbers.StatusNotFound) { throw new FileNotFoundException(reason); }
+            if (status == CabiNumbers.StatusInvalidExecutable) { throw new InvalidDataException(reason); }
+            if (status == CabiNumbers.StatusBusy) { throw new InvalidOperationException(reason); }
             return null;
         }
         Log.WriteString("[CABI SYSTEM SPAWN] read System:/Command/CabiChild.elf bytes=" + image.Length + "\n");

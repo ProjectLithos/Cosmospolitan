@@ -2,6 +2,7 @@
 #include "cabi_image.h"
 #include <string.h>
 #include "shell.h"
+#include "cabi_x64_probe.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +14,21 @@ static void check(const char *path,uint32_t arch){
     cabi_elf_policy policy={4096,UINT64_C(0x800000000000),SHELL_REQUIRED,UINT64_C(4)*1024*1024,arch,12};
     cabi_elf_plan plan;
     assert(cabi_elf_validate(data,(size_t)size,&policy,&plan)==0);
-    assert(plan.required_features==SHELL_REQUIRED && plan.count==3 && plan.entry==0x400000);
+    assert(plan.required_features==SHELL_REQUIRED && plan.count==3 && plan.entry==(arch==CABI_ARCH_X64?UINT64_C(0x400000000000):UINT64_C(0x400000)));
+    if(arch==CABI_ARCH_X64){
+        assert(plan.entry==CABI_SHELL_BASE && (plan.entry>>39)==128);
+        const cabi_elf_segment *rx=&plan.segments[0];
+        assert(rx->address==CABI_SHELL_BASE && rx->flags==5 && rx->file_bytes==CABI_SHELL_CODE_BYTES);
+        const uint64_t returns[]={CABI_SHELL_EXIT_RETURN,CABI_SHELL_TRAP_RETURN};
+        for(unsigned i=0;i<2;i++){
+            uint64_t at=rx->file_offset+returns[i]-rx->address;
+            assert(at>=2 && at<(uint64_t)size && data[at-2]==0x0f && data[at-1]==0x05);
+        }
+        for(unsigned i=0;i<plan.count;i++){
+            const cabi_elf_segment *seg=&plan.segments[i];
+            assert(seg->page_start>=CABI_SHELL_BASE && seg->page_start+seg->page_bytes<=CABI_SHELL_BASE+CABI_SHELL_IMAGE_BYTES);
+        }
+    }
     policy.available_features=CABI_FEATURE_BOOTSTRAP|CABI_FEATURE_CONSOLE_WRITE;
     assert(cabi_elf_validate(data,(size_t)size,&policy,&plan)==CABI_STATUS_ABI_MISMATCH);
     policy.available_features=SHELL_REQUIRED;policy.architecture=arch==CABI_ARCH_X64?CABI_ARCH_ARM64:CABI_ARCH_X64;

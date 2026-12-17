@@ -75,6 +75,14 @@ int main(void) {
     assert(!f.pins);
     assert(shell_parse("dir \"unterminated",17,&req.header,req.args,sizeof(req.args))==CABI_STATUS_INVALID_ARGUMENT);
     assert(shell_parse("../bad",6,&req.header,req.args,sizeof(req.args))==CABI_STATUS_INVALID_ARGUMENT);
+    /* The live console bridge supplies CR for Enter, BS for Backspace and
+     * DEL for Delete. The bootstrap end-of-line editor treats both erases
+     * as backward deletion. Exercise actual command submission after edits. */
+    f.at=0;f.used=0;f.output[0]=0;f.spawns=0;f.waits=0;f.closes=0;
+    f.input="CabiChilx\bd\r\ncabichildx\177\rhistory\rexitz\b\r";
+    assert(shell_run(&session)==0);
+    assert(f.spawns==2 && f.waits==2 && f.closes==2 && !f.open && !f.pins);
+    assert(strstr(f.output,"\b \b") && strstr(f.output,"CabiChild\n") && strstr(f.output,"cabichild\n"));
     p.info.features=0;f.at=0;assert(shell_run(&session)==1 && strstr(f.output,"Required CABI services unavailable."));
     puts("CABI process dispatch and independent Shell host integration: PASS");return 0;
 }

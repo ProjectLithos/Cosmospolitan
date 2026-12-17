@@ -3,6 +3,11 @@
 #define COSMOS_CABI_X64_PROBE_H
 #include "cabi_x64_entry.h"
 #define CABI_PROBE_BASE UINT64_C(0x400000000000)
+#define CABI_SHELL_BASE CABI_PROBE_BASE
+#define CABI_SHELL_CODE_BYTES UINT64_C(0x15b8)
+#define CABI_SHELL_IMAGE_BYTES UINT64_C(0x6000)
+#define CABI_SHELL_EXIT_RETURN (CABI_SHELL_BASE+UINT64_C(0x7b))
+#define CABI_SHELL_TRAP_RETURN (CABI_SHELL_BASE+UINT64_C(0xa5))
 #define CABI_PROBE_STACK UINT64_C(0x7fffffff1000)
 #define CABI_PROBE_START UINT64_C(0x7ffffffff000)
 #define CABI_PROBE_ANCHOR_PAGES 8u
@@ -20,6 +25,7 @@
 #define CABI_IRQ_LENGTH (CABI_PROBE_LENGTH+CABI_IRQ_PREFIX)
 /* State belongs to the kernel worker, never the application. */
 typedef struct { uint64_t vector,rcx,r11,phase; } cabi_irq_continuation;
+int cabi_shell_frame_valid(const cabi_x64_frame *frame,const cabi_irq_continuation *state,unsigned phase,int captured);
 int cabi_irq_code_valid(const uint8_t *code,size_t size);
 int cabi_irq_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
 int cabi_irq_resume_valid(const cabi_x64_frame *frame,const cabi_irq_continuation *state,unsigned phase);
@@ -48,6 +54,7 @@ unsigned cabi_probe_merge_status(uint64_t *dest,const uint64_t *kernel,const uin
  * than 128/255, 40 malformed user root, 41 overlapping buffers. */
 unsigned cabi_merge_application_root(uint64_t *dest,const uint64_t *kernel,const uint64_t *user);
 #if defined(__x86_64__)
+uint32_t cabi_probe_hardware_shell(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,cabi_irq_continuation *state);
 uint32_t cabi_probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase);
 uint32_t cabi_probe_hardware_irq(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,cabi_irq_continuation *state);
 #endif

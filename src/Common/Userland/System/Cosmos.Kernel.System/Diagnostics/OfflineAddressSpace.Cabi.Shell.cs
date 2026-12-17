@@ -1,14 +1,27 @@
-// BSD-3-Clause. Inactive Shell launch preparation; never enters user mode.
+// BSD-3-Clause. Approved Shell preparation and scoped live execution.
 #if ARCH_X64
 using System;
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using Cosmos.Kernel.Core.CPU;
+using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.Core.Memory;
+using Frame = Cosmos.Kernel.Core.Memory.ProcessPageAccount.Run;
 using Cosmos.Kernel.Contracts.Abi;
 using Cosmos.Kernel.Core.Scheduler;
 
 namespace Cosmos.Kernel.System.Diagnostics;
 
+internal static partial class RootSwitchProbe
+{
+    [LibraryImport("*", EntryPoint = "cabi_probe_hardware_shell")]
+    internal static unsafe partial uint StepCabiShell(ulong root, ulong workspace, ulong* frame, uint phase, ulong* continuation);
+}
+
 internal sealed partial class OfflineAddressSpace
 {
+    private bool _cabiShellLive;
+
     private long CheckStagedShell(ProcessRecord process, byte[] startup, ulong[] plan)
     {
         const ulong required = CabiNumbers.FeatureBootstrap | CabiNumbers.FeatureConsoleWrite |
@@ -30,9 +43,119 @@ internal sealed partial class OfflineAddressSpace
         {
             return CabiNumbers.StatusIoError;
         }
-        // No live features advertised or native entry attempted. The caller
-        // retires this account via StopProcess exactly as for other staged images.
+        // Preparation alone does not activate the address space.
         return CabiNumbers.StatusOk;
+    }
+    // Keep the original kernel console and its bound scheduler thread as the
+    // recovery environment. The exact approved ELF owns its mapped memory;
+    // all provider calls run after the normal kernel root has been restored.
+    private long RunApprovedShell(ProcessRecord process, ulong[] plan)
+    {
+        ApplicationLaunchContext? app = process.Application;
+        Frame? root = _root;
+        SchedulerThread? caller = SchedulerManager.CurrentCpuState?.CurrentThread;
+        if (app == null || root == null || app.Root != root.Physical || caller == null || caller.IsIdle ||
+            caller.CpuId != 0 || !SchedulerManager.IsRunning || !InternalCpu.InterruptsEnabled ||
+            plan[0] != CabiHardwareBase || _cabiReadSystemChild == null)
+        {
+            return CabiNumbers.StatusBusy;
+        }
+        Frame? workspace = _account.Allocate(CabiHardwareWorkspacePages);
+        if (workspace == null) { return CabiNumbers.StatusOutOfMemory; }
+        ProcessPageAccount.Lease?[] leases = new ProcessPageAccount.Lease?[_frames.Length + 1];
+        int count = 0;
+        try
+        {
+            foreach (Frame? item in _frames)
+            {
+                if (item == null) { continue; }
+                ProcessPageAccount.Lease? lease = _account.Borrow(item);
+                if (lease == null) { return CabiNumbers.StatusBusy; }
+                leases[count++] = lease;
+            }
+            ProcessPageAccount.Lease? workspaceLease = _account.Borrow(workspace);
+            if (workspaceLease == null) { return CabiNumbers.StatusBusy; }
+            leases[count++] = workspaceLease;
+            if (!process.TryAcquire()) { return CabiNumbers.StatusBusy; }
+            global::System.ConsoleColor foreground = global::System.Console.ForegroundColor;
+            global::System.ConsoleColor background = global::System.Console.BackgroundColor;
+            try
+            {
+                return RunShellSlices(process, app, root, workspace, plan);
+            }
+            finally
+            {
+                process.Release();
+                global::System.Console.ForegroundColor = foreground;
+                global::System.Console.BackgroundColor = background;
+            }
+        }
+        finally
+        {
+            for (int i = count - 1; i >= 0; i--) { leases[i]?.Return(); }
+        }
+    }
+
+    private unsafe long RunShellSlices(ProcessRecord process, ApplicationLaunchContext app,
+        Frame root, Frame workspace, ulong[] plan)
+    {
+        Span<ulong> frame = stackalloc ulong[18];
+        Span<ulong> request = stackalloc ulong[8];
+        Span<ulong> continuation = stackalloc ulong[4];
+        frame.Clear(); continuation.Clear();
+        ReadOnlySpan<ulong> r = app.Registers;
+        if (r.Length != 18 || r[2] != 0 || r[11] != 0 || r[5] != plan[2] || r[7] != plan[1] || r[16] != plan[0])
+        {
+            return CabiNumbers.StatusIoError;
+        }
+        frame[0] = r[15]; frame[1] = r[14]; frame[2] = r[13]; frame[3] = r[12];
+        frame[4] = r[6]; frame[5] = r[1]; frame[6] = r[9]; frame[7] = r[8];
+        frame[8] = r[10]; frame[9] = r[3]; frame[10] = r[4]; frame[11] = r[5];
+        frame[12] = r[0]; frame[13] = r[16]; frame[15] = r[17]; frame[16] = r[7];
+        uint phase = 0;
+        ulong interrupts = 0;
+        Serial.WriteString("[CABI SHELL] entering approved independent ELF PID=" + process.Id + "\n");
+        while (phase != uint.MaxValue)
+        {
+            if (process.Stopping || process.StopRequested || process.Members != 0 ||
+                SchedulerManager.FindProcess(process.Id) != process || SchedulerManager.CurrentCpuState?.CurrentThread?.CpuId != 0)
+            { return CabiNumbers.StatusCancelled; }
+            uint got;
+            fixed (ulong* saved = frame, irq = continuation)
+            {
+                got = RootSwitchProbe.StepCabiShell(root.Physical, workspace.Physical, saved, phase, irq);
+            }
+            if (got != 1 && got != 3)
+            {
+                Serial.WriteString("[CABI SHELL] native entry status=" + got + " phase=" + phase + "\n");
+                return got == 2 ? CabiNumbers.StatusInvalidExecutable : -3000L - got;
+            }
+            if (!NormalizeCabiHardwareTables(root, 39)) { return CabiNumbers.StatusIoError; }
+            if (got == 3) { interrupts++; continue; }
+            request.Clear();
+            ulong cs = frame[14], ss = frame[17];
+            fixed (ulong* state = app.DeferredCall, saved = frame, args = request)
+            {
+                if (RootSwitchProbe.CaptureCabi(state, process.Id, saved, cs, ss) != 1 ||
+                    RootSwitchProbe.ClaimCabi(state, process.Id, args, (nuint)request.Length) != 1 ||
+                    request[0] != phase + 1UL)
+                { return CabiNumbers.StatusIoError; }
+                long status = DispatchPreparedCabi(process, request, out int exit, true, true, true);
+                if (RootSwitchProbe.CompleteCabi(state, process.Id, request[0], status, exit) != 1)
+                { return CabiNumbers.StatusIoError; }
+                phase++;
+                if (exit != 0)
+                {
+                    Serial.WriteString("[CABI SHELL] exit=" + unchecked((int)app.DeferredCall[21]) +
+                        " syscalls=" + phase + " interrupts=" + interrupts + "\n");
+                    return RootSwitchProbe.ResumeCabi(state, process.Id, request[0], saved, cs, ss) == 0
+                        ? CabiNumbers.StatusOk : CabiNumbers.StatusIoError;
+                }
+                if (RootSwitchProbe.ResumeCabi(state, process.Id, request[0], saved, cs, ss) != 1)
+                { return CabiNumbers.StatusIoError; }
+            }
+        }
+        return CabiNumbers.StatusResourceLimit;
     }
 }
 #endif

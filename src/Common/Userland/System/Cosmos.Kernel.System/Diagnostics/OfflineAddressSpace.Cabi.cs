@@ -13,7 +13,7 @@ namespace Cosmos.Kernel.System.Diagnostics;
 public static partial class MemoryDiagnostics
 {
     /// <summary>Prepare and register an inactive CABI image, then retire it through the scheduler.
-    /// Only the exact opt-in hardware diagnostic fixture may execute; no live capability is advertised.</summary>
+    /// Only approved opt-in diagnostic images execute; the Shell name alone requests preparation, not execution.</summary>
     public static long PrepareCabiImage(byte[] executable, byte[] name, out ulong entry,
         out ulong stack, out ulong startup, out ulong pages)
     {
@@ -25,10 +25,10 @@ public static partial class MemoryDiagnostics
 #endif
     }
 
-    /// <summary>Run the approved parent fixture with a trusted kernel-side reader for its child.
+    /// <summary>Run the approved parent fixture or approved independent Shell with a trusted kernel-side reader for its child.
     /// The reader runs on the queued child worker, after the spawn handle is published.
     /// A missing or different disk executable fails the child; there is no embedded fallback.
-    /// This is a development diagnostic, not a general application execution API.</summary>
+    /// An exact approved Shell snapshot selects the scoped live Shell profile. This is not a general application execution API.</summary>
     public static long PrepareCabiSystemProcess(byte[] executable, Func<byte[]?> readChild,
         out ulong entry, out ulong stack, out ulong startup, out ulong pages)
     {
@@ -75,7 +75,8 @@ internal sealed partial class OfflineAddressSpace
 
     internal static long PrepareCabiSystemProcess(byte[] executable, Func<byte[]?> readChild,
         out ulong entry, out ulong stack, out ulong startup, out ulong pages) =>
-        PrepareCabiImageCore(executable, "cabi-process-fixture.elf"u8.ToArray(),
+        PrepareCabiImageCore(executable, executable.Length == ApprovedCabiShell.Length
+                ? "System:/Command/Shell.elf"u8.ToArray() : "cabi-process-fixture.elf"u8.ToArray(),
             out entry, out stack, out startup, out pages, out _, out _, readChild);
 
     private static unsafe long PrepareCabiImageCore(byte[] executable, byte[] name,
@@ -96,6 +97,13 @@ internal sealed partial class OfflineAddressSpace
             byte[] image = (byte[])executable.Clone();
             byte[] command = (byte[])name.Clone();
             bool shellStage = command.AsSpan().SequenceEqual("System:/Command/Shell.elf"u8);
+            bool shellLive = shellStage && readSystemChild != null;
+            // The kernel independently compares its private immutable snapshot.
+            // Neither a name nor a caller-side comparison grants activation.
+            if (shellLive && !ApprovedCabiShell.Matches(image))
+            {
+                return CabiNumbers.StatusInvalidExecutable;
+            }
             ulong[] plan = new ulong[CabiPlanWords];
             byte[] start = new byte[CabiPageBytes];
             fixed (byte* imagePointer = image, namePointer = command, startupPointer = start)
@@ -123,6 +131,7 @@ internal sealed partial class OfflineAddressSpace
             // Scope the trusted storage provider to this parent image; it is
             // neither a global hook nor a pointer supplied by user mode.
             space._cabiReadSystemChild = readSystemChild;
+            space._cabiShellLive = shellLive;
             Frame? root = space._root;
             if (root == null) { return CabiNumbers.StatusOutOfMemory; }
             int mapped = 0;
@@ -239,9 +248,15 @@ internal sealed partial class OfflineAddressSpace
             // complete RX page and each expected instruction boundary.
             if (shellStage)
             {
-                // A real disk image now reaches the process-owned mapping and
-                // launch-context layer. Never send this to fixed native entry.
                 result = space.CheckStagedShell(candidate, start, plan);
+                if (result == CabiNumbers.StatusOk && shellLive)
+                {
+                    result = space.RunApprovedShell(candidate, plan);
+                    if (result == CabiNumbers.StatusOk)
+                    {
+                        exitCode = unchecked((int)application.DeferredCall[21]);
+                    }
+                }
             }
             else if (irqTest || childTest || console || command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8) ||
                 command.AsSpan().SequenceEqual("System:/Command/CabiChild.elf"u8))

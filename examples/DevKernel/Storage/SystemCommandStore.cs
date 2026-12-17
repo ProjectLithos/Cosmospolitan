@@ -3,6 +3,7 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Threading;
+using Cosmos.Kernel.Contracts.Abi;
 using Cosmos.Kernel.HAL.Devices.Storage;
 using Cosmos.Kernel.System.FileSystem;
 using Cosmos.Kernel.System.FileSystem.Fat;
@@ -23,19 +24,26 @@ internal static class SystemCommandStore
     private const string ChildName = "CabiChild";
     private const string ChildStage = "CABI.NEW";
     private const string ShellStage = "SHELL.NEW";
+    private const string ShellBackup = "SHELL.OLD";
     private static int s_busy;
 
     internal static bool TryRead(string command, out byte[] image, out string reason)
+        => TryRead(command, out image, out reason, out _);
+
+    internal static bool TryRead(string command, out byte[] image, out string reason, out long status, bool propagateOutOfMemory = false)
     {
         image = [];
+        status = CabiNumbers.StatusIoError;
         if (!IsCommandName(command))
         {
             reason = "Invalid command name.";
+            status = CabiNumbers.StatusInvalidArgument;
             return false;
         }
         if (Interlocked.CompareExchange(ref s_busy, 1, 0) != 0)
         {
             reason = "System command store is busy.";
+            status = CabiNumbers.StatusBusy;
             return false;
         }
         try
@@ -57,16 +65,21 @@ internal static class SystemCommandStore
                     reason = "System:/Command is missing or not a directory.";
                     return false;
                 }
-                return ReadFile(directory, command + ".elf", out image, out reason);
+                return ReadFile(directory, command + ".elf", out image, out reason, out status);
             }
             finally
             {
                 volume.SuperOperations.Drop(volume);
             }
         }
+        catch (OutOfMemoryException) when (propagateOutOfMemory)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             image = [];
+            status = ex is OutOfMemoryException ? CabiNumbers.StatusOutOfMemory : CabiNumbers.StatusIoError;
             reason = "System read failed: " + ex.Message;
             return false;
         }
@@ -147,16 +160,23 @@ internal static class SystemCommandStore
         }
         string fileName = command + ".elf";
         IInodeOperations ops = directory.InodeOperations;
+        bool upgrade = false;
         if (ops.Lookup(directory, fileName, out _))
         {
-            // Existing files are never truncated, overwritten or removed.
-            if (ReadFile(directory, fileName, out byte[] existing, out _) && existing.AsSpan().SequenceEqual(fixture))
+            if (!ReadFile(directory, fileName, out byte[] existing, out reason)) { return false; }
+            if (existing.AsSpan().SequenceEqual(fixture))
             {
                 reason = "Approved " + fileName + " already installed.";
                 return true;
             }
-            reason = "Existing " + fileName + " differs; refusing to overwrite.";
-            return false;
+            // Only migrate the exact previously approved Shell. No arbitrary
+            // file is overwritten or removed. Preserve the old file by rename.
+            upgrade = command == "Shell" && existing.AsSpan().SequenceEqual(LegacyApprovedShellImage.Create());
+            if (!upgrade || ops.Lookup(directory, ShellBackup, out _))
+            {
+                reason = "Existing " + fileName + " differs or backup exists; refusing to overwrite.";
+                return false;
+            }
         }
         if (ops.Lookup(directory, stageName, out _))
         {
@@ -184,12 +204,37 @@ internal static class SystemCommandStore
             reason = "Staged fixture verification failed; no executable published.";
             return false;
         }
-        // Recheck destination, rename within the directory, and sync. This
-        // is not a crash-atomic transaction on FAT; back up the disk first.
-        if (ops.Lookup(directory, fileName, out _) || !ops.Rename(directory, stageName, directory, fileName) ||
-            !volume.SuperOperations.Sync(volume))
+        // Recheck both names after staging. A FAT rename is not crash atomic;
+        // keep the old approved file under SHELL.OLD for recovery.
+        if (upgrade)
         {
-            reason = "Unable to publish or sync staged fixture; inspect disk before retrying.";
+            if (ops.Lookup(directory, ShellBackup, out _) ||
+                !ReadFile(directory, fileName, out byte[] previous, out _) ||
+                !previous.AsSpan().SequenceEqual(LegacyApprovedShellImage.Create()) ||
+                !ops.Rename(directory, fileName, directory, ShellBackup) ||
+                !volume.SuperOperations.Sync(volume) ||
+                !ReadFile(directory, ShellBackup, out byte[] savedPrevious, out _) ||
+                !savedPrevious.AsSpan().SequenceEqual(LegacyApprovedShellImage.Create()))
+            {
+                reason = "Unable to preserve previous Shell; inspect System:/Command before retrying.";
+                return false;
+            }
+        }
+        if (ops.Lookup(directory, fileName, out _) || !ops.Rename(directory, stageName, directory, fileName))
+        {
+            if (upgrade && !ops.Lookup(directory, fileName, out _))
+            {
+                bool restored = ops.Rename(directory, ShellBackup, directory, fileName) && volume.SuperOperations.Sync(volume);
+                reason = restored ? "Unable to publish new Shell; previous Shell restored. Inspect SHELL.NEW." :
+                    "Unable to publish or restore Shell; inspect SHELL.OLD and SHELL.NEW offline.";
+                return false;
+            }
+            reason = "Unable to publish staged fixture; inspect disk before retrying.";
+            return false;
+        }
+        if (!volume.SuperOperations.Sync(volume))
+        {
+            reason = "Unable to sync published fixture; inspect disk before retrying.";
             return false;
         }
         if (!ReadFile(directory, fileName, out byte[] installed, out _) || !installed.AsSpan().SequenceEqual(fixture))
@@ -197,7 +242,7 @@ internal static class SystemCommandStore
             reason = "Published fixture readback failed; inspect disk before retrying.";
             return false;
         }
-        reason = "Installed System:/Command/" + fileName + ".";
+        reason = "Installed System:/Command/" + fileName + (upgrade ? "; previous approved Shell saved as SHELL.OLD." : ".");
         return true;
     }
 
@@ -208,13 +253,27 @@ internal static class SystemCommandStore
     }
 
     private static bool ReadFile(IVfsInode directory, string name, out byte[] image, out string reason)
+        => ReadFile(directory, name, out image, out reason, out _);
+
+    private static bool ReadFile(IVfsInode directory, string name, out byte[] image, out string reason, out long status)
     {
         image = [];
-        if (!directory.InodeOperations.Lookup(directory, name, out IVfsInode? node) ||
-            !node.InodeOperations.GetAttr(node, out VfsStat stat) || !stat.IsRegularFile ||
-            stat.Size == 0 || stat.Size > MaxImageBytes || node.FileOperations is not IFileOperations ops)
+        status = CabiNumbers.StatusIoError;
+        if (!directory.InodeOperations.Lookup(directory, name, out IVfsInode? node))
         {
-            reason = "Missing, empty, oversized or non-regular System command: " + name;
+            status = CabiNumbers.StatusNotFound;
+            reason = "System command not found by directory lookup: " + name;
+            return false;
+        }
+        if (!node.InodeOperations.GetAttr(node, out VfsStat stat))
+        {
+            reason = "Cannot read System command attributes: " + name;
+            return false;
+        }
+        if (!stat.IsRegularFile || stat.Size == 0 || stat.Size > MaxImageBytes || node.FileOperations is not IFileOperations ops)
+        {
+            status = CabiNumbers.StatusInvalidExecutable;
+            reason = "Empty, oversized or non-regular System command: " + name;
             return false;
         }
         byte[] bytes = new byte[(int)stat.Size];
@@ -236,6 +295,7 @@ internal static class SystemCommandStore
         // this private, read-only cursor. Drop only clears the inode cache.
         image = bytes;
         reason = "Read System:/Command/" + name;
+        status = CabiNumbers.StatusOk;
         return true;
     }
 

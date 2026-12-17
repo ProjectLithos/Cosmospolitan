@@ -2,6 +2,7 @@
 #if ARCH_X64
 using System;
 using System.Buffers.Binary;
+using System.IO;
 using Cosmos.Kernel.Contracts.Abi;
 using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.Core.IO;
@@ -20,27 +21,39 @@ internal sealed partial class OfflineAddressSpace
             // Admit only the exact bounded CabiChild command and no stream
             // inheritance. Disk-backed execution uses the parent's private
             // trusted reader; the embedded regression remains separate.
-            if (request[3] != 50 || !CabiZeroTail(request, 5) ||
-                (request[2] >= request[4] ? request[2] - request[4] < 8 : request[4] - request[2] < 50))
+            if ((_cabiShellLive ? request[3] < 42 || request[3] > 4096 : request[3] != 50) || !CabiZeroTail(request, 5) ||
+                (request[2] >= request[4] ? request[2] - request[4] < 8 : request[4] - request[2] < request[3]))
             {
                 return CabiNumbers.StatusInvalidArgument;
             }
-            Span<byte> packet = stackalloc byte[50];
+            Span<byte> packet = stackalloc byte[(int)request[3]];
             Span<byte> output = stackalloc byte[8];
             if (!CopyCabiBuffer(request[2], packet, false) || !CabiWritable(request[4], output))
             {
                 return CabiNumbers.StatusInvalidAddress;
             }
-            if (BinaryPrimitives.ReadUInt32LittleEndian(packet) != 50 ||
+            if (BinaryPrimitives.ReadUInt32LittleEndian(packet) != request[3] ||
                 BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(4)) != 1 ||
-                BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(8)) != 0 ||
-                BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(16)) != 0 ||
-                BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(24)) != 0 ||
-                BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(32)) != 0 ||
-                !packet.Slice(40).SequenceEqual("CabiChild\0"u8))
+                BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(8)) != 0)
             {
                 return CabiNumbers.StatusInvalidArgument;
             }
+            ulong stdin = BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(16));
+            ulong stdout = BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(24));
+            ulong stderr = BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(32));
+            if (_cabiShellLive)
+            {
+                if (!handles.CanRead(stdin) || !handles.CanWrite(stdout) || !handles.CanWrite(stderr))
+                { return CabiNumbers.StatusBadHandle; }
+                // One installed external executable is admitted in this release;
+                // it has no inherited stream requirements. Unknown names have
+                // no embedded fallback. Only the exact one-argument packet runs.
+                if (!packet.Slice(40).SequenceEqual("CabiChild\0"u8) &&
+                    !packet.Slice(40).SequenceEqual("cabichild\0"u8))
+                { return CabiNumbers.StatusNotFound; }
+            }
+            else if (stdin != 0 || stdout != 0 || stderr != 0 || !packet.Slice(40).SequenceEqual("CabiChild\0"u8))
+            { return CabiNumbers.StatusInvalidArgument; }
             if (!handles.ReserveChild(out ulong childHandle, out ApplicationChild? child) || child == null)
             {
                 return CabiNumbers.StatusResourceLimit;
@@ -75,7 +88,7 @@ internal sealed partial class OfflineAddressSpace
         }
         if (operation == CabiNumbers.CallProcessWait)
         {
-            if (!CabiZeroTail(request, 6) || request[2] == 0 || request[3] != 0)
+            if (!CabiZeroTail(request, 6) || request[2] == 0 || request[3] != (_cabiShellLive ? ulong.MaxValue : 0UL))
             {
                 return CabiNumbers.StatusInvalidArgument;
             }
@@ -93,8 +106,17 @@ internal sealed partial class OfflineAddressSpace
             Serial.WriteString("[CABI WAIT] parent=" + parent.Id + " handle=" + request[2] +
                 (child.IsComplete ? " already complete\n" : " pending completion\n"));
             long status = child.Wait(out ulong childPid, out int exitCode);
-            if (status != CabiNumbers.StatusOk || childPid == 0 || childPid == parent.Id)
+            if (status != CabiNumbers.StatusOk)
             {
+                // Return defined ABI failures unchanged; private loader
+                // diagnostics are logged, not exposed as ABI status codes.
+                Serial.WriteString("[CABI WAIT] child failure parent=" + parent.Id + " status=" + status + "\n");
+                return status <= CabiNumbers.StatusInvalidArgument && status >= CabiNumbers.StatusEndOfStream
+                    ? status : CabiNumbers.StatusIoError;
+            }
+            if (childPid == 0 || childPid == parent.Id)
+            {
+                Serial.WriteString("[CABI WAIT] invalid completion identity parent=" + parent.Id + " child=" + childPid + "\n");
                 return CabiNumbers.StatusIoError;
             }
             if (parent.Stopping || parent.StopRequested) { return CabiNumbers.StatusCancelled; }
@@ -130,10 +152,15 @@ internal sealed partial class OfflineAddressSpace
                 {
                     // Read only after admission, in ordinary kernel worker
                     // context. Never hold a parent address-space reference.
-                    byte[]? supplied = readSystemChild();
+                    byte[]? supplied = null;
+                    status = CabiNumbers.StatusOk;
+                    try { supplied = readSystemChild(); }
+                    catch (FileNotFoundException) { status = CabiNumbers.StatusNotFound; }
+                    catch (InvalidDataException) { status = CabiNumbers.StatusInvalidExecutable; }
+                    catch (InvalidOperationException) { status = CabiNumbers.StatusBusy; }
                     if (supplied == null)
                     {
-                        status = CabiNumbers.StatusIoError;
+                        if (status == CabiNumbers.StatusOk) { status = CabiNumbers.StatusIoError; }
                     }
                     else if (supplied.Length != 0x3000)
                     {
@@ -170,7 +197,11 @@ internal sealed partial class OfflineAddressSpace
             }
         }
         catch (OutOfMemoryException) { status = CabiNumbers.StatusOutOfMemory; }
-        catch (Exception) { status = CabiNumbers.StatusIoError; }
+        catch (Exception ex)
+        {
+            status = CabiNumbers.StatusIoError;
+            Serial.WriteString("[CABI CHILD] worker exception: " + ex.Message + "\n");
+        }
         finally
         {
             parentBlocked = child.Complete(status, childPid, exitCode);

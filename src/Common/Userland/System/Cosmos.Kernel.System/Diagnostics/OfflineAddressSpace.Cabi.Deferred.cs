@@ -62,10 +62,31 @@ internal sealed partial class OfflineAddressSpace
             BinaryPrimitives.WriteUInt16LittleEndian(info.Slice(6), CabiNumbers.Minor);
             BinaryPrimitives.WriteUInt32LittleEndian(info.Slice(8), CabiNumbers.ArchitectureX64);
             BinaryPrimitives.WriteUInt32LittleEndian(info.Slice(12), 12);
-            // No live feature bits: neither the syscall entry nor the application scheduler is active.
+            // Advertise only the approved Shell's development service profile.
+            if (_cabiShellLive)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(info.Slice(16), process.Application.RequiredFeatures);
+            }
             BinaryPrimitives.WriteUInt64LittleEndian(info.Slice(24), 4096);
             BinaryPrimitives.WriteUInt64LittleEndian(info.Slice(32), 0x0000800000000000UL);
             return CopyCabiBuffer(request[2], info, true) ? CabiNumbers.StatusOk : CabiNumbers.StatusInvalidAddress;
+        }
+        if (_cabiShellLive && operation == CabiNumbers.CallClockMonotonic)
+        {
+            if (!CabiZeroTail(request, 3)) { return CabiNumbers.StatusInvalidArgument; }
+            long timestamp = global::System.Diagnostics.Stopwatch.GetTimestamp();
+            long frequency = global::System.Diagnostics.Stopwatch.Frequency;
+            if (timestamp < 0 || frequency <= 0) { return CabiNumbers.StatusIoError; }
+            ulong ticks = (ulong)timestamp, hz = (ulong)frequency;
+            ulong seconds = ticks / hz, remainder = ticks % hz;
+            const ulong billion = 1000000000;
+            if (seconds > ulong.MaxValue / billion || remainder > ulong.MaxValue / billion)
+            { return CabiNumbers.StatusResourceLimit; }
+            ulong whole = seconds * billion, fraction = remainder * billion / hz;
+            if (fraction > ulong.MaxValue - whole) { return CabiNumbers.StatusResourceLimit; }
+            Span<byte> value = stackalloc byte[8];
+            BinaryPrimitives.WriteUInt64LittleEndian(value, whole + fraction);
+            return CopyCabiBuffer(request[2], value, true) ? CabiNumbers.StatusOk : CabiNumbers.StatusInvalidAddress;
         }
         if (operation == CabiNumbers.CallProcessGetId)
         {
@@ -86,7 +107,7 @@ internal sealed partial class OfflineAddressSpace
         }
         if (input && operation == CabiNumbers.CallConsoleRead)
         {
-            return handles.CanRead(request[2]) ? DispatchCabiInput(request) : CabiNumbers.StatusBadHandle;
+            return handles.CanRead(request[2]) ? (_cabiShellLive ? DispatchShellInput(request) : DispatchCabiInput(request)) : CabiNumbers.StatusBadHandle;
         }
         if (input && operation == CabiNumbers.CallConsoleGetSize)
         {
@@ -94,7 +115,7 @@ internal sealed partial class OfflineAddressSpace
         }
         if (console && (operation == CabiNumbers.CallConsoleWrite || operation == CabiNumbers.CallConsoleSetStyle))
         {
-            return handles.CanWrite(request[2]) ? DispatchCabiConsole(operation, request) : CabiNumbers.StatusBadHandle;
+            return handles.CanWrite(request[2]) ? (_cabiShellLive ? DispatchShellConsole(operation, request) : DispatchCabiConsole(operation, request)) : CabiNumbers.StatusBadHandle;
         }
         return CabiNumbers.StatusNotSupported;
     }

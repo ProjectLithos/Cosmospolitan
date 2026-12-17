@@ -42,6 +42,27 @@ static void irq_tests(void)
     assert(cabi_irq_frame_valid(&f,0,1));
     f.rip--;assert(!cabi_irq_frame_valid(&f,0,1));
 }
+static void shell_frame_tests(void)
+{
+    cabi_x64_frame f={0};cabi_irq_continuation c={0};
+    f.rip=CABI_SHELL_BASE;f.rsp=CABI_PROBE_STACK;f.rdi=CABI_PROBE_START;f.flags=0x202;
+    assert(cabi_shell_frame_valid(&f,&c,0,0));
+    f.rdi++;assert(!cabi_shell_frame_valid(&f,&c,0,0));f.rdi--;
+    f.rsp-=1024;f.cs=27;f.ss=19;f.rip=CABI_SHELL_TRAP_RETURN;
+    assert(cabi_shell_frame_valid(&f,&c,0,1));
+    assert(cabi_shell_frame_valid(&f,&c,1,0));
+    f.rip=CABI_SHELL_EXIT_RETURN;assert(cabi_shell_frame_valid(&f,&c,71,1));
+    f.rip++;assert(!cabi_shell_frame_valid(&f,&c,71,1));
+    f.rip=CABI_SHELL_BASE+0x1234;c.vector=239;c.phase=71;c.rcx=123;c.r11=456;
+    assert(cabi_shell_frame_valid(&f,&c,71,0));
+    assert(!cabi_shell_frame_valid(&f,&c,70,0));
+    c.vector=31;assert(!cabi_shell_frame_valid(&f,&c,71,0));c.vector=239;
+    f.rsp=CABI_PROBE_STACK-16u*4096u-1;assert(!cabi_shell_frame_valid(&f,&c,71,0));
+    f.rsp=CABI_PROBE_STACK-16u*4096u;assert(cabi_shell_frame_valid(&f,&c,71,0));
+    f.rip=CABI_SHELL_BASE+CABI_SHELL_CODE_BYTES;assert(!cabi_shell_frame_valid(&f,&c,71,0));
+    f.rip=CABI_SHELL_BASE+0x1234;f.ss=16;assert(!cabi_shell_frame_valid(&f,&c,71,0));
+    f.ss=19;f.flags=2;assert(!cabi_shell_frame_valid(&f,&c,71,0));
+}
 static void root_tests(void)
 {
     uint64_t k[512]={0},u[512]={0},d[512]={0},before[512];
@@ -63,8 +84,7 @@ static void root_tests(void)
     assert(!memcmp(before,d,sizeof(d)));
     u[128]|=32;assert(cabi_probe_merge_status(d,k,u)==0);
     assert(cabi_probe_merge_status(k,k,u)==41);
-    /* Shell uses slot zero; general constructor preserves the kernel and
-     * refuses conflicts, whereas fixed diagnostic still requires 128. */
+    /* General constructor refuses the former low-linked Shell collision. */
     u[128]=0;u[0]=0x6007;
     assert(cabi_merge_application_root(d,k,u)==0);
     assert(d[0]==u[0] && d[255]==u[255] && d[256]==0x2003 && !d[128]);
@@ -75,6 +95,11 @@ static void root_tests(void)
     assert(cabi_merge_application_root(d,k,k+1)==41);
     assert(!memcmp(before,d,sizeof(d)));
     assert(cabi_probe_merge_status(d,k,u)==40);
+    /* 0.2.26 regression: relocated Shell occupies 128 and 255 only.
+     * Retain the live kernel low slot, including supervisor permissions. */
+    k[0]=0x7007;u[0]=0;u[128]=0x6007;
+    assert(cabi_merge_application_root(d,k,u)==0);
+    assert(d[0]==0x7003 && k[0]==0x7007 && d[128]==u[128] && d[255]==u[255]);
 }
 static void descriptor_tests(void)
 {
@@ -178,7 +203,7 @@ int main(int argc,char **argv)
     assert(fread(code,1,sizeof(code),file)==CABI_IRQ_LENGTH);assert(feof(file));assert(!fclose(file));
     assert(cabi_irq_code_valid(code,sizeof(code)));
     for(size_t i=0;i<sizeof(code);i++){code[i]^=1;assert(!cabi_irq_code_valid(code,sizeof(code)));code[i]^=1;}
-    irq_tests();frame_tests();root_tests();descriptor_tests();console_tests(argv[2]);input_tests(argv[3]);process_tests(argv[4]);
+    irq_tests();shell_frame_tests();frame_tests();root_tests();descriptor_tests();console_tests(argv[2]);input_tests(argv[3]);process_tests(argv[4]);
     puts("CABI hardware fixture, frame, descriptor and shadow-root preflight PASS (host only)");
     return 0;
 }
