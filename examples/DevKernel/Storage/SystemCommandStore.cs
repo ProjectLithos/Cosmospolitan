@@ -1,0 +1,355 @@
+// BSD-3-Clause. Private System command storage for the development disk profile.
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Threading;
+using Cosmos.Kernel.HAL.Devices.Storage;
+using Cosmos.Kernel.System.FileSystem;
+using Cosmos.Kernel.System.FileSystem.Fat;
+using Cosmos.Kernel.System.Storage;
+
+namespace DevKernel.Storage;
+
+/// <summary>
+/// Resolve simple command names on the protected first partition without
+/// publishing a VFS mount. Reading is physically read-only. Installation is
+/// a separate explicit operation for the known development fixture only.
+/// </summary>
+internal static class SystemCommandStore
+{
+    private const ulong BootStart = 2048;
+    private const ulong BootLength = 1048576;
+    private const int MaxImageBytes = 8 * 1024 * 1024;
+    private const string ChildName = "CabiChild";
+    private const string StageName = "CABI.NEW";
+    private static int s_busy;
+
+    internal static bool TryRead(string command, out byte[] image, out string reason)
+    {
+        image = [];
+        if (!IsCommandName(command))
+        {
+            reason = "Invalid command name.";
+            return false;
+        }
+        if (Interlocked.CompareExchange(ref s_busy, 1, 0) != 0)
+        {
+            reason = "System command store is busy.";
+            return false;
+        }
+        try
+        {
+            if (!TryLocate(out Partition? partition, out reason) || partition == null)
+            {
+                return false;
+            }
+            FatFileSystemType driver = new(new ReadOnlyDevice(partition));
+            if (!driver.TryMount(ReadOnlySpan<char>.Empty, MountFlags.ReadOnly | MountFlags.NoDev | MountFlags.NoSuid, out IVfsSuperblock? volume))
+            {
+                reason = "Protected FAT volume cannot be opened.";
+                return false;
+            }
+            try
+            {
+                if (!TryDirectory(volume.Root, "Command", out IVfsInode? directory) || directory == null)
+                {
+                    reason = "System:/Command is missing or not a directory.";
+                    return false;
+                }
+                return ReadFile(directory, command + ".elf", out image, out reason);
+            }
+            finally
+            {
+                volume.SuperOperations.Drop(volume);
+            }
+        }
+        catch (Exception ex)
+        {
+            image = [];
+            reason = "System read failed: " + ex.Message;
+            return false;
+        }
+        finally
+        {
+            Volatile.Write(ref s_busy, 0);
+        }
+    }
+
+    // Only the administrator diagnostic calls this method, with its exact
+    // built-in approved fixture. Never expose arbitrary write paths to users.
+    internal static bool TryInstallChild(byte[] fixture, out string reason)
+    {
+        if (fixture.Length != 0x3000)
+        {
+            reason = "Unexpected fixture size.";
+            return false;
+        }
+        if (Interlocked.CompareExchange(ref s_busy, 1, 0) != 0)
+        {
+            reason = "System command store is busy.";
+            return false;
+        }
+        try
+        {
+            if (!TryLocate(out Partition? partition, out reason) || partition == null)
+            {
+                return false;
+            }
+            FatFileSystemType driver = new(partition);
+            if (!driver.TryMount(ReadOnlySpan<char>.Empty, MountFlags.None, out IVfsSuperblock? volume))
+            {
+                reason = "Protected FAT volume cannot be opened.";
+                return false;
+            }
+            try
+            {
+                return Install(volume, fixture, out reason);
+            }
+            finally
+            {
+                volume.SuperOperations.Drop(volume);
+            }
+        }
+        catch (Exception ex)
+        {
+            reason = "System installation failed: " + ex.Message + "; inspect the disk before retrying.";
+            return false;
+        }
+        finally
+        {
+            Volatile.Write(ref s_busy, 0);
+        }
+    }
+
+    private static bool Install(IVfsSuperblock volume, byte[] fixture, out string reason)
+    {
+        IVfsInode root = volume.Root;
+        if (!root.InodeOperations.Lookup(root, "Command", out IVfsInode? directory))
+        {
+            if (!root.InodeOperations.Mkdir(root, "Command", VfsMode.OwnerRead | VfsMode.OwnerWrite | VfsMode.OwnerExecute, out directory))
+            {
+                reason = "Cannot create System:/Command.";
+                return false;
+            }
+        }
+        if (directory == null || !directory.InodeOperations.GetAttr(directory, out VfsStat stat) || !stat.IsDirectory)
+        {
+            reason = "System:/Command is not a directory.";
+            return false;
+        }
+        string fileName = ChildName + ".elf";
+        IInodeOperations ops = directory.InodeOperations;
+        if (ops.Lookup(directory, fileName, out _))
+        {
+            // Existing files are never truncated, overwritten or removed.
+            if (ReadFile(directory, fileName, out byte[] existing, out _) && existing.AsSpan().SequenceEqual(fixture))
+            {
+                reason = "Approved fixture already installed.";
+                return true;
+            }
+            reason = "Existing CabiChild.elf differs; refusing to overwrite.";
+            return false;
+        }
+        if (ops.Lookup(directory, StageName, out _))
+        {
+            reason = "Existing CABI.NEW staging file; inspect it offline before retrying.";
+            return false;
+        }
+        if (!ops.Create(directory, StageName, VfsMode.OwnerRead | VfsMode.OwnerWrite, out IVfsInode? staged) || staged.FileOperations is not IFileOperations fileOps)
+        {
+            reason = "Cannot create staging file.";
+            return false;
+        }
+        PrivateOpenFile open = new(staged, fileOps);
+        // The FAT callbacks do not advance Position. A short write fails
+        // closed, leaving the staging name rather than publishing it.
+        long count = fileOps.Write(open, fixture);
+        if (count != fixture.Length)
+        {
+            reason = "Short write to CABI.NEW; no executable published.";
+            return false;
+        }
+        open.Position = count;
+        if (!fileOps.Fsync(open) || !ReadFile(directory, StageName, out byte[] observed, out _) ||
+            !observed.AsSpan().SequenceEqual(fixture))
+        {
+            reason = "Staged fixture verification failed; no executable published.";
+            return false;
+        }
+        // Recheck destination, rename within the directory, and sync. This
+        // is not a crash-atomic transaction on FAT; back up the disk first.
+        if (ops.Lookup(directory, fileName, out _) || !ops.Rename(directory, StageName, directory, fileName) ||
+            !volume.SuperOperations.Sync(volume))
+        {
+            reason = "Unable to publish or sync staged fixture; inspect disk before retrying.";
+            return false;
+        }
+        if (!ReadFile(directory, fileName, out byte[] installed, out _) || !installed.AsSpan().SequenceEqual(fixture))
+        {
+            reason = "Published fixture readback failed; inspect disk before retrying.";
+            return false;
+        }
+        reason = "Installed System:/Command/CabiChild.elf.";
+        return true;
+    }
+
+    private static bool TryDirectory(IVfsInode root, string name, out IVfsInode? directory)
+    {
+        return root.InodeOperations.Lookup(root, name, out directory) &&
+            directory.InodeOperations.GetAttr(directory, out VfsStat stat) && stat.IsDirectory;
+    }
+
+    private static bool ReadFile(IVfsInode directory, string name, out byte[] image, out string reason)
+    {
+        image = [];
+        if (!directory.InodeOperations.Lookup(directory, name, out IVfsInode? node) ||
+            !node.InodeOperations.GetAttr(node, out VfsStat stat) || !stat.IsRegularFile ||
+            stat.Size == 0 || stat.Size > MaxImageBytes || node.FileOperations is not IFileOperations ops)
+        {
+            reason = "Missing, empty, oversized or non-regular System command: " + name;
+            return false;
+        }
+        byte[] bytes = new byte[(int)stat.Size];
+        PrivateOpenFile file = new(node, ops);
+        int at = 0;
+        while (at < bytes.Length)
+        {
+            long count = ops.Read(file, bytes.AsSpan(at));
+            if (count <= 0 || count > bytes.Length - at)
+            {
+                reason = "Incomplete System command read.";
+                return false;
+            }
+            at += (int)count;
+            file.Position = at;
+        }
+        // The FAT driver allocates no per-open resource; its Release calls
+        // Fsync and writes metadata even for a read. Do not invoke it for
+        // this private, read-only cursor. Drop only clears the inode cache.
+        image = bytes;
+        reason = "Read System:/Command/" + name;
+        return true;
+    }
+
+    internal static bool IsCommandName(string name)
+    {
+        if (name.Length is < 1 or > 64)
+        {
+            return false;
+        }
+        foreach (char c in name)
+        {
+            if (!(c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '-'))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Unlike the destructive-operation guard, a read failure is NOT a
+    // positive disk identity. Require exactly one positively identified
+    // provisioned partition and reject overlaps/ambiguous mounts.
+    private static bool TryLocate(out Partition? partition, out string reason)
+    {
+        partition = null;
+        Span<byte> sector = stackalloc byte[512];
+        foreach (IBlockDevice disk in StorageManager.Devices)
+        {
+            if (disk.BlockSize != 512 || disk.BlockCount < BootStart + BootLength)
+            {
+                continue;
+            }
+            disk.ReadBlock(0, 1, sector);
+            if (!MatchesMbr(sector)) { continue; }
+            foreach (Partition candidate in StorageManager.GetPartitions(disk))
+            {
+                if (candidate.StartSector != BootStart || candidate.BlockCount != BootLength)
+                {
+                    continue;
+                }
+                if (partition != null)
+                {
+                    reason = "Multiple protected System partitions; refusing ambiguous disk selection.";
+                    return false;
+                }
+                partition = candidate;
+            }
+        }
+        if (partition == null)
+        {
+            reason = "Provisioned protected System partition not found.";
+            return false;
+        }
+        foreach (VfsMount mount in VfsManager.Mounts)
+        {
+            // A FAT mount with no recorded partition identity cannot be
+            // compared safely against the protected range.
+            if (mount.Partition == null && mount.Name == FatBootstrap.DriverName)
+            {
+                reason = "An unidentified FAT mount is present; refusing private System access.";
+                return false;
+            }
+            if (mount.Partition is Partition mounted && ReferenceEquals(mounted.Host, partition.Host) &&
+                mounted.StartSector < BootStart + BootLength &&
+                (mounted.StartSector >= BootStart || mounted.BlockCount > BootStart - mounted.StartSector))
+            {
+                reason = "Protected System range is already mounted; refusing concurrent access.";
+                return false;
+            }
+        }
+        partition.ReadBlock(0, 1, sector);
+        if (sector[510] != 0x55 || sector[511] != 0xaa ||
+            BinaryPrimitives.ReadUInt16LittleEndian(sector.Slice(11)) != 512 ||
+            BinaryPrimitives.ReadUInt16LittleEndian(sector.Slice(17)) != 0 ||
+            BinaryPrimitives.ReadUInt16LittleEndian(sector.Slice(22)) != 0 ||
+            BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(36)) == 0)
+        {
+            reason = "Protected partition does not have a FAT32 BPB.";
+            return false;
+        }
+        reason = "Protected System partition identified.";
+        return true;
+    }
+
+    internal static bool MatchesMbr(ReadOnlySpan<byte> sector)
+    {
+        if (sector.Length != 512 || sector[510] != 0x55 || sector[511] != 0xaa ||
+            sector[446] != 0x80 || sector[450] != 0x0c ||
+            BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(454)) != BootStart ||
+            BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(458)) != BootLength)
+        {
+            return false;
+        }
+        // Refuse a malformed second/third/fourth partition that overlaps
+        // the protected range rather than trusting the first entry alone.
+        for (int index = 462; index <= 494; index += 16)
+        {
+            if (sector[index + 4] == 0) { continue; }
+            ulong start = BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(index + 8));
+            ulong count = BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(index + 12));
+            if (start == 0 || count == 0 || (start < BootStart + BootLength && start + count > BootStart))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private sealed class PrivateOpenFile(IVfsInode inode, IFileOperations operations) : IVfsOpenFile
+    {
+        public IVfsInode Inode { get; } = inode;
+        public IFileOperations Operations { get; } = operations;
+        public long Position { get; set; }
+    }
+
+    private sealed class ReadOnlyDevice(Partition partition) : IBlockDevice
+    {
+        public ulong BlockCount => partition.BlockCount;
+        public ulong BlockSize => partition.BlockSize;
+        public string Name => partition.Name;
+        public void ReadBlock(ulong blockNo, ulong blockCount, Span<byte> data) => partition.ReadBlock(blockNo, blockCount, data);
+        public void WriteBlock(ulong blockNo, ulong blockCount, ReadOnlySpan<byte> data) => throw new IOException("System command reader is read-only.");
+        public void Flush() { }
+    }
+}

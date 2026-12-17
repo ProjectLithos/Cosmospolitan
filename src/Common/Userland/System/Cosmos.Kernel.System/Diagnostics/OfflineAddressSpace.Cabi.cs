@@ -199,7 +199,8 @@ internal sealed partial class OfflineAddressSpace
             pid = candidate.Id;
             // Explicit diagnostic selection; native entry also verifies the
             // complete RX page and each expected instruction boundary.
-            if (childTest || console || command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8))
+            if (childTest || console || command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8) ||
+                command.AsSpan().SequenceEqual("System:/Command/CabiChild.elf"u8))
             {
                 result = space.CheckHardwareCabi(candidate, plan, console, input, childTest);
                 if (result == CabiNumbers.StatusOk)

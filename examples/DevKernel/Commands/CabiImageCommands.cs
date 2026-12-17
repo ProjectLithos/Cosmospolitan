@@ -5,6 +5,7 @@ using System.Text;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.FileSystem;
 using DevKernel.Shell;
+using DevKernel.Storage;
 
 namespace DevKernel.Commands;
 
@@ -15,8 +16,8 @@ internal static class CabiImageCommands
         shell.Register("Tests", new ShellCommand
         {
             Name = "cabiimage",
-            Usage = "cabiimage [--live | --console | --input | --process | file.elf]",
-            Description = "Prepare an application image; --live runs only the fixed hardware diagnostic",
+            Usage = "cabiimage [--live | --console | --input | --process | --system | --install-system | file.elf]",
+            Description = "Prepare or run an approved CABI diagnostic; --system reads the protected disk",
             MaxArgs = 1,
             Execute = static (context, args) => Run(context, args),
         });
@@ -29,21 +30,48 @@ internal static class CabiImageCommands
             Terminal.Error("Administrator access required.");
             return;
         }
+        if (args.Count == 1 && args[0] == "--install-system")
+        {
+            // Explicit opt-in: only install the known fixture, never a user file.
+            bool installed = SystemCommandStore.TryInstallChild(Fixture(true, false, false, false), out string reason);
+            if (installed) { Terminal.Success(reason); }
+            else { Terminal.Error(reason); }
+            Log.WriteString("[CABI SYSTEM INSTALL] " + reason + "\n");
+            return;
+        }
+        bool system = args.Count == 1 && args[0] == "--system";
         bool childTest = args.Count == 1 && args[0] == "--process";
         bool input = args.Count == 1 && args[0] == "--input";
         bool console = args.Count == 1 && args[0] == "--console";
-        bool live = childTest || input || console || (args.Count == 1 && args[0] == "--live");
-        string name = childTest ? "cabi-process-fixture.elf" : input ? "cabi-input-fixture.elf" : console ? "cabi-console-fixture.elf" : live ? "cabi-hardware-fixture.elf" :
+        bool live = system || childTest || input || console || (args.Count == 1 && args[0] == "--live");
+        string name = system ? "System:/Command/CabiChild.elf" : childTest ? "cabi-process-fixture.elf" : input ? "cabi-input-fixture.elf" : console ? "cabi-console-fixture.elf" : live ? "cabi-hardware-fixture.elf" :
             args.Count == 0 ? "cabi-image-fixture.elf" : context.ResolveNormalized(args[0]);
         byte[] image;
-        if (live || args.Count == 0)
+        if (system)
+        {
+            if (!SystemCommandStore.TryRead("CabiChild", out image, out string reason))
+            {
+                Terminal.Error(reason);
+                Log.WriteString("[CABI SYSTEM] " + reason + "\n");
+                return;
+            }
+            // No embedded execution fallback. The exact disk bytes are passed
+            // to the existing loader after independent whole-file admission.
+            if (!image.AsSpan().SequenceEqual(Fixture(true, false, false, false)))
+            {
+                Terminal.Error("System command differs from the approved hardware fixture; execution refused.");
+                return;
+            }
+            Log.WriteString("[CABI SYSTEM] read and approved System:/Command/CabiChild.elf bytes=" + image.Length + "\n");
+        }
+        else if (live || args.Count == 0)
         {
             image = Fixture(live, console, input, childTest);
         }
         else
         {
             // This diagnostic only reads a regular file from the Users volume.
-            // Protected System storage is not mounted or altered by this path.
+            // Protected System storage is accessible only through the scoped diagnostic above.
             if (!name.StartsWith("/Users/", StringComparison.Ordinal) ||
                 !VfsManager.TryStat(name, out VfsStat stat) || !stat.IsRegularFile ||
                 stat.Size == 0 || stat.Size > 8UL * 1024 * 1024 ||
@@ -72,7 +100,7 @@ internal static class CabiImageCommands
             out ulong entry, out ulong stack, out ulong startup, out ulong pages);
         if (status == 0)
         {
-            Terminal.Success(childTest ? "CABI process fixture: 6 parent + 3 child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
+            Terminal.Success(system ? "CABI System fixture: disk ELF, 3 SYSCALL captures, exit 42, image retired." : childTest ? "CABI process fixture: 6 parent + 3 child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
                 "CABI image registered and retired (not executed).");
             Terminal.InfoLine("Entry", entry.ToString("X16"));
             Terminal.InfoLine("Stack top", stack.ToString("X16"));
