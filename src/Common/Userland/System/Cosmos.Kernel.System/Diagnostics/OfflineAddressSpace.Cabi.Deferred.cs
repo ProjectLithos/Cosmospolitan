@@ -30,7 +30,7 @@ internal sealed partial class OfflineAddressSpace
     // adapter. A live worker will need a scheduler-held lifetime reference,
     // stable mapping lease, authenticated thread identity and a safe trap gate.
     // All byte output uses the existing full-range preflight and supervisor aliases.
-    private long DispatchPreparedCabi(ProcessRecord process, ReadOnlySpan<ulong> request, out int exit)
+    private long DispatchPreparedCabi(ProcessRecord process, ReadOnlySpan<ulong> request, out int exit, bool console = false, bool input = false)
     {
         exit = 0;
         if (process.Account != _account || process.Application == null || process.Stopping ||
@@ -74,8 +74,123 @@ internal sealed partial class OfflineAddressSpace
             exit = 1;
             return CabiNumbers.StatusOk;
         }
+        if (input && operation == CabiNumbers.CallConsoleRead)
+        {
+            return DispatchCabiInput(request);
+        }
+        if (input && operation == CabiNumbers.CallConsoleGetSize)
+        {
+            return DispatchCabiSize(request);
+        }
+        if (console && (operation == CabiNumbers.CallConsoleWrite || operation == CabiNumbers.CallConsoleSetStyle))
+        {
+            return DispatchCabiConsole(operation, request);
+        }
         return CabiNumbers.StatusNotSupported;
     }
+
+    // Scoped diagnostic provider: a single stdout handle, one RGB style and
+    // bounded ASCII output. No general console capability is advertised.
+    private long DispatchCabiConsole(ulong operation, ReadOnlySpan<ulong> request)
+    {
+        if (request[2] != 1) { return CabiNumbers.StatusBadHandle; }
+        if (operation == CabiNumbers.CallConsoleSetStyle)
+        {
+            if (request[4] != 16 || !CabiZeroTail(request, 5)) { return CabiNumbers.StatusInvalidArgument; }
+            Span<byte> style = stackalloc byte[16];
+            if (!CopyCabiBuffer(request[3], style, false)) { return CabiNumbers.StatusInvalidAddress; }
+            if (BinaryPrimitives.ReadUInt32LittleEndian(style) != 16 ||
+                BinaryPrimitives.ReadUInt32LittleEndian(style.Slice(4)) != 0x55ff55 ||
+                BinaryPrimitives.ReadUInt64LittleEndian(style.Slice(8)) != 0)
+            {
+                return CabiNumbers.StatusNotSupported;
+            }
+            global::System.Console.ForegroundColor = global::System.ConsoleColor.Green;
+            global::System.Console.BackgroundColor = global::System.ConsoleColor.Black;
+            return CabiNumbers.StatusOk;
+        }
+        if (request[4] == 0 || request[4] > 128 || !CabiZeroTail(request, 6))
+        {
+            return CabiNumbers.StatusInvalidArgument;
+        }
+        Span<byte> message = stackalloc byte[(int)request[4]];
+        Span<byte> count = stackalloc byte[8];
+        // Validate all output bytes before any visible console side effect.
+        // This writes the unchanged value back through the all-page write preflight.
+        if (!CopyCabiBuffer(request[3], message, false) ||
+            !CopyCabiBuffer(request[5], count, false) || !CopyCabiBuffer(request[5], count, true))
+        {
+            return CabiNumbers.StatusInvalidAddress;
+        }
+        foreach (byte value in message)
+        {
+            if (value != 10 && (value < 32 || value > 126)) { return CabiNumbers.StatusInvalidArgument; }
+        }
+        global::System.Console.Write(global::System.Text.Encoding.ASCII.GetString(message));
+        BinaryPrimitives.WriteUInt64LittleEndian(count, (ulong)message.Length);
+        return CopyCabiBuffer(request[5], count, true) ? CabiNumbers.StatusOk : CabiNumbers.StatusIoError;
+    }
+
+    // Scope: one printable ASCII key, blocking mode only, stdin handle 2.
+    // The native window has already restored kernel CR3, IDT, MSRs and IF.
+    // Preflight both writable destinations before consuming a keyboard event.
+    private long DispatchCabiInput(ReadOnlySpan<ulong> request)
+    {
+        if (request[2] != 2) { return CabiNumbers.StatusBadHandle; }
+        if (request[4] != 1 || request[5] != 0 || !CabiZeroTail(request, 7))
+        {
+            return CabiNumbers.StatusInvalidArgument;
+        }
+        ulong destination = request[3], countAddress = request[6];
+        if (destination >= countAddress && destination - countAddress < 8)
+        {
+            return CabiNumbers.StatusInvalidArgument;
+        }
+        Span<byte> key = stackalloc byte[1];
+        Span<byte> count = stackalloc byte[8];
+        if (!CabiWritable(destination, key) || !CabiWritable(countAddress, count))
+        {
+            return CabiNumbers.StatusInvalidAddress;
+        }
+        char value;
+        try
+        {
+            value = global::System.Console.ReadKey(true).KeyChar;
+        }
+        catch (global::System.IO.EndOfStreamException) { return CabiNumbers.StatusEndOfStream; }
+        catch (InvalidOperationException) { return CabiNumbers.StatusNotSupported; }
+        if (value < 32 || value > 126) { return CabiNumbers.StatusInvalidArgument; }
+        key[0] = (byte)value;
+        BinaryPrimitives.WriteUInt64LittleEndian(count, 1);
+        return CopyCabiBuffer(destination, key, true) && CopyCabiBuffer(countAddress, count, true)
+            ? CabiNumbers.StatusOk : CabiNumbers.StatusIoError;
+    }
+
+    private long DispatchCabiSize(ReadOnlySpan<ulong> request)
+    {
+        if (request[2] != 1) { return CabiNumbers.StatusBadHandle; }
+        ulong colsAddress = request[3], rowsAddress = request[4];
+        if (!CabiZeroTail(request, 5) || (colsAddress >= rowsAddress
+            ? colsAddress - rowsAddress : rowsAddress - colsAddress) < 4)
+        {
+            return CabiNumbers.StatusInvalidArgument;
+        }
+        Span<byte> cols = stackalloc byte[4];
+        Span<byte> rows = stackalloc byte[4];
+        if (!CabiWritable(colsAddress, cols) || !CabiWritable(rowsAddress, rows))
+        {
+            return CabiNumbers.StatusInvalidAddress;
+        }
+        int width = global::System.Console.WindowWidth, height = global::System.Console.WindowHeight;
+        if (width <= 0 || height <= 0) { return CabiNumbers.StatusIoError; }
+        BinaryPrimitives.WriteUInt32LittleEndian(cols, (uint)width);
+        BinaryPrimitives.WriteUInt32LittleEndian(rows, (uint)height);
+        return CopyCabiBuffer(colsAddress, cols, true) && CopyCabiBuffer(rowsAddress, rows, true)
+            ? CabiNumbers.StatusOk : CabiNumbers.StatusIoError;
+    }
+
+    private bool CabiWritable(ulong address, Span<byte> scratch) =>
+        CopyCabiBuffer(address, scratch, false) && CopyCabiBuffer(address, scratch, true);
 
     private static bool CabiZeroTail(ReadOnlySpan<ulong> words, int from)
     {

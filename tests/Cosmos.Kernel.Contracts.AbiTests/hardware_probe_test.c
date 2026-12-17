@@ -68,14 +68,60 @@ static void descriptor_tests(void)
     gdt[33]=0x80;assert(cabi_probe_descriptor_status(gdt,39,8,16,24)==34);
     assert(CABI_PROBE_PAGES==CABI_PROBE_ANCHOR_PAGES+3u);
 }
+static void console_tests(const char *path)
+{
+    FILE *file=fopen(path,"rb");assert(file);
+    uint8_t code[4096]={0};assert(fread(code,1,sizeof(code),file)==CABI_CONSOLE_LENGTH);assert(feof(file));assert(!fclose(file));
+    assert(cabi_console_code_valid(code,sizeof(code)));
+    assert(!cabi_probe_code_valid(code,sizeof(code)));
+    for(size_t i=0;i<sizeof(code);i++){code[i]^=1;assert(!cabi_console_code_valid(code,sizeof(code)));code[i]^=1;}
+    cabi_x64_frame f={0};f.rip=CABI_PROBE_BASE;f.rsp=CABI_PROBE_STACK;f.rdi=CABI_PROBE_START;
+    assert(cabi_console_frame_valid(&f,0,0));
+    f.rdi=1;f.rax=0x302;f.rsi=CABI_PROBE_BASE+0x70;f.rdx=16;f.rip=CABI_PROBE_BASE+0x17;
+    assert(cabi_console_frame_valid(&f,0,1));f.rdi=2;assert(!cabi_console_frame_valid(&f,0,1));f.rdi=1;
+    f.rax=0;assert(cabi_console_frame_valid(&f,1,0));
+    f.rax=0x300;f.rsi=CABI_PROBE_BASE+0x80;f.rdx=37;f.r10=CABI_PROBE_STACK-8;f.rip=CABI_PROBE_BASE+0x34;
+    assert(cabi_console_frame_valid(&f,1,1));f.rdx++;assert(!cabi_console_frame_valid(&f,1,1));f.rdx--;
+    f.rax=0;assert(cabi_console_frame_valid(&f,2,0));
+    f.rax=0x300;f.r10=CABI_PROBE_START;f.rip=CABI_PROBE_BASE+0x55;
+    assert(cabi_console_frame_valid(&f,2,1));f.rax=(uint64_t)-9;assert(cabi_console_frame_valid(&f,3,0));
+    f.rax=0x100;f.rdi=42;f.rsi=f.rdx=f.r10=0;f.rip=CABI_PROBE_BASE+0x6e;
+    assert(cabi_console_frame_valid(&f,3,1));assert(!cabi_console_frame_valid(&f,4,0));
+    f.r8=1;assert(!cabi_console_frame_valid(&f,3,1));
+}
+static void input_tests(const char *path)
+{
+    FILE *file=fopen(path,"rb");assert(file);
+    uint8_t code[4096]={0};assert(fread(code,1,sizeof(code),file)==CABI_INPUT_LENGTH);assert(feof(file));assert(!fclose(file));
+    assert(cabi_input_code_valid(code,sizeof(code)));
+    assert(!cabi_console_code_valid(code,sizeof(code)) && !cabi_probe_code_valid(code,sizeof(code)));
+    for(size_t i=0;i<sizeof(code);i++){code[i]^=1;assert(!cabi_input_code_valid(code,sizeof(code)));code[i]^=1;}
+    cabi_x64_frame f={0};f.rip=CABI_PROBE_BASE;f.rsp=CABI_PROBE_STACK;f.rdi=CABI_PROBE_START;
+    assert(cabi_input_frame_valid(&f,0,0));f.r12=2;f.r13=1;
+    f.rdi=1;f.rax=0x300;f.rsi=CABI_PROBE_BASE+0xe6;f.rdx=31;f.r10=CABI_PROBE_STACK-8;f.rip=CABI_PROBE_BASE+0x23;
+    assert(cabi_input_frame_valid(&f,0,1));f.rax=0;assert(cabi_input_frame_valid(&f,1,0));
+    f.rdi=2;f.rax=0x301;f.rsi=CABI_PROBE_START;f.rdx=1;f.r10=0;f.r8=CABI_PROBE_STACK-8;f.rip=CABI_PROBE_BASE+0x4d;
+    assert(cabi_input_frame_valid(&f,1,1));f.rdi=1;assert(!cabi_input_frame_valid(&f,1,1));f.rdi=2;
+    f.rax=(uint64_t)-9;assert(cabi_input_frame_valid(&f,2,0));
+    f.rax=0x301;f.rsi=CABI_PROBE_STACK-16;f.rip=CABI_PROBE_BASE+0x63;
+    assert(cabi_input_frame_valid(&f,2,1));f.r8++;assert(!cabi_input_frame_valid(&f,2,1));f.r8--;
+    f.rax=0;assert(cabi_input_frame_valid(&f,3,0));
+    f.rdi=1;f.rax=0x305;f.rsi=CABI_PROBE_STACK-24;f.rdx=CABI_PROBE_STACK-28;f.r8=0;f.rip=CABI_PROBE_BASE+0x98;
+    assert(cabi_input_frame_valid(&f,3,1));f.rax=0;assert(cabi_input_frame_valid(&f,4,0));
+    f.rax=0x300;f.rsi=CABI_PROBE_STACK-16;f.rdx=1;f.r10=CABI_PROBE_STACK-8;f.rip=CABI_PROBE_BASE+0xc1;
+    assert(cabi_input_frame_valid(&f,4,1));f.rax=0;assert(cabi_input_frame_valid(&f,5,0));
+    f.rax=0x100;f.rdi=42;f.rsi=f.rdx=f.r10=0;f.rip=CABI_PROBE_BASE+0xe4;
+    assert(cabi_input_frame_valid(&f,5,1));assert(!cabi_input_frame_valid(&f,6,0));
+    f.r13=0;assert(!cabi_input_frame_valid(&f,5,1));
+}
 int main(int argc,char **argv)
 {
-    assert(argc==2);FILE *file=fopen(argv[1],"rb");assert(file);
+    assert(argc==4);FILE *file=fopen(argv[1],"rb");assert(file);
     uint8_t code[4096]={0};assert(fread(code,1,sizeof(code),file)==CABI_PROBE_LENGTH);assert(feof(file));assert(!fclose(file));
     assert(cabi_probe_code_valid(code,sizeof(code)));
     assert(!cabi_probe_code_valid(code,CABI_PROBE_LENGTH));
     for(size_t i=0;i<sizeof(code);i++){code[i]^=1;assert(!cabi_probe_code_valid(code,sizeof(code)));code[i]^=1;}
-    frame_tests();root_tests();descriptor_tests();
+    frame_tests();root_tests();descriptor_tests();console_tests(argv[2]);input_tests(argv[3]);
     puts("CABI hardware fixture, frame, descriptor and shadow-root preflight PASS (host only)");
     return 0;
 }

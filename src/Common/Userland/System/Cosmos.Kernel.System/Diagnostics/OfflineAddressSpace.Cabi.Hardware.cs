@@ -55,12 +55,12 @@ internal sealed partial class OfflineAddressSpace
         return true;
     }
 
-    private long CheckHardwareCabi(ProcessRecord process, ulong[] plan)
+    private long CheckHardwareCabi(ProcessRecord process, ulong[] plan, bool console, bool input)
     {
         ApplicationLaunchContext? application = process.Application;
         Frame? root = _root;
         if (application == null || root == null || plan[0] != CabiHardwareBase ||
-            plan[4] != 2 || plan[8] != CabiHardwareBase || plan[10] != 58 || plan[11] != 4096 ||
+            plan[4] != 2 || plan[8] != CabiHardwareBase || plan[10] != (input ? 261UL : console ? 165UL : 58UL) || plan[11] != 4096 ||
             plan[14] != 5 || plan[15] != CabiHardwareBase + 0x2000 || plan[18] != 8192 ||
             plan[21] != 6 || application.Root != root.Physical)
         {
@@ -89,7 +89,21 @@ internal sealed partial class OfflineAddressSpace
             if (!process.TryAcquire()) { return CabiNumbers.StatusBusy; }
             try
             {
-                return RunHardwareCabi(process, application, root, workspace, plan[1], plan[2]);
+                if (!console)
+                {
+                    return RunHardwareCabi(process, application, root, workspace, plan[1], plan[2], false, false);
+                }
+                global::System.ConsoleColor foreground = global::System.Console.ForegroundColor;
+                global::System.ConsoleColor background = global::System.Console.BackgroundColor;
+                try
+                {
+                    return RunHardwareCabi(process, application, root, workspace, plan[1], plan[2], true, input);
+                }
+                finally
+                {
+                    global::System.Console.ForegroundColor = foreground;
+                    global::System.Console.BackgroundColor = background;
+                }
             }
             finally
             {
@@ -106,7 +120,7 @@ internal sealed partial class OfflineAddressSpace
     }
 
     private unsafe long RunHardwareCabi(ProcessRecord process, ApplicationLaunchContext application,
-        Frame root, Frame workspace, ulong stack, ulong startup)
+        Frame root, Frame workspace, ulong stack, ulong startup, bool console, bool input)
     {
         Span<ulong> frame = stackalloc ulong[18];
         Span<ulong> request = stackalloc ulong[8];
@@ -127,7 +141,9 @@ internal sealed partial class OfflineAddressSpace
         frame[9] = registers[3]; frame[10] = registers[4]; frame[11] = registers[5];
         frame[12] = registers[0]; frame[13] = registers[16]; frame[15] = registers[17];
         frame[16] = registers[7];
-        for (uint phase = 0; phase < 3; phase++)
+        uint phases = input ? 6u : console ? 4u : 3u;
+        uint rejectPhase = input ? 1u : phases - 2;
+        for (uint phase = 0; phase < phases; phase++)
         {
             if (process.Stopping || process.Members != 0 ||
                 SchedulerManager.FindProcess(process.Id) != process)
@@ -139,7 +155,7 @@ internal sealed partial class OfflineAddressSpace
             {
                 // The native routine restores the original root, MSRs, IDT,
                 // GDT and TR before returning. It never invokes managed code.
-                uint got = RootSwitchProbe.StepCabiHardware(root.Physical, workspace.Physical, saved, phase);
+                uint got = RootSwitchProbe.StepCabiHardware(root.Physical, workspace.Physical, saved, input ? phase + 32u : console ? phase + 16u : phase);
                 if (got != 1) { return -2000L - phase * 100L - got; }
             }
             if (!NormalizeCabiHardwareTables(root, 39)) { return -1100L - phase; }
@@ -152,20 +168,20 @@ internal sealed partial class OfflineAddressSpace
                 {
                     return -1200L - phase;
                 }
-                long status = DispatchPreparedCabi(process, request, out int exit);
-                long expected = phase == 1 ? CabiNumbers.StatusInvalidAddress : CabiNumbers.StatusOk;
-                if (status != expected || exit != (phase == 2 ? 1 : 0) ||
+                long status = DispatchPreparedCabi(process, request, out int exit, console, input);
+                long expected = phase == rejectPhase ? CabiNumbers.StatusInvalidAddress : CabiNumbers.StatusOk;
+                if (status != expected || exit != (phase == phases - 1 ? 1 : 0) ||
                     RootSwitchProbe.CompleteCabi(state, process.Id, request[0], status, exit) != 1)
                 {
                     return -1300L - phase;
                 }
-                if (phase == 2)
+                if (phase == phases - 1)
                 {
                     // Terminal state records the actual exit code and must
                     // never make a fourth application entry possible.
                     return application.DeferredCall[21] == 42 &&
                         RootSwitchProbe.ResumeCabi(state, process.Id, request[0], saved, cs, ss) == 0
-                        ? CabiNumbers.StatusOk : -1402L;
+                        ? CabiNumbers.StatusOk : -1400L - phase;
                 }
                 if (RootSwitchProbe.ResumeCabi(state, process.Id, request[0], saved, cs, ss) != 1 ||
                     unchecked((long)frame[12]) != expected)
@@ -173,12 +189,12 @@ internal sealed partial class OfflineAddressSpace
                     return -1400L - phase;
                 }
             }
-            if (phase == 0 && (!CopyCabiBuffer(stack - 8, data, false) ||
-                BinaryPrimitives.ReadUInt64LittleEndian(data) != process.Id))
+            if (!input && phase == (console ? 1u : 0u) && (!CopyCabiBuffer(stack - 8, data, false) ||
+                BinaryPrimitives.ReadUInt64LittleEndian(data) != (console ? 37UL : process.Id)))
             {
                 return -1500L;
             }
-            if (phase == 1 && (!CopyCabiBuffer(startup, data, false) ||
+            if (phase == rejectPhase && (!CopyCabiBuffer(startup, data, false) ||
                 BinaryPrimitives.ReadUInt32LittleEndian(data) != 80))
             {
                 return -1501L;

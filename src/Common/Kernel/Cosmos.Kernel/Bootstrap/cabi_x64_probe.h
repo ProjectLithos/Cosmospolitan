@@ -10,6 +10,14 @@
 #define CABI_PROBE_MASK UINT64_C(0x000ffffffffff000)
 /* These offsets are the instruction after SYSCALL in the fixed fixture. */
 #define CABI_PROBE_LENGTH 58u
+#define CABI_CONSOLE_LENGTH 165u
+#define CABI_CONSOLE_PHASE 16u
+#define CABI_INPUT_PHASE 32u
+#define CABI_INPUT_LENGTH 261u
+int cabi_input_code_valid(const uint8_t *code,size_t size);
+int cabi_input_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
+int cabi_console_code_valid(const uint8_t *code,size_t size);
+int cabi_console_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
 /* Hardware result 1=captured, 2=user fault; 20..29=refused before activation.
  * 30..36 give descriptor/TSS-specific preflight failures;
  * 37..42 identify fixture or shadow-root refusal.

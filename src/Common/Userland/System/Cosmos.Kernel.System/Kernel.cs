@@ -1,10 +1,13 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details)
 
+using System.Threading;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
+using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.System.Diagnostics;
 using Cosmos.Kernel.System.Hosting;
 using Cosmos.Kernel.System.Graphics;
+using Cosmos.Kernel.System.Sessions;
 using CoreGC = Cosmos.Kernel.Core.Memory.GarbageCollector.GarbageCollector;
 
 namespace Cosmos.Kernel.System;
@@ -27,21 +30,23 @@ public abstract partial class Kernel
     /// </summary>
     public static Kernel? Current { get; internal set; }
 
-    /// <summary>
-    /// True once <see cref="BeforeRun"/> has completed and the <see cref="Run"/> loop is active.
-    /// </summary>
+    /// <summary>True once <see cref="BeforeRun"/> has completed and the main loop is active.</summary>
     protected bool Started { get; private set; }
+
+    private volatile bool _stopped;
 
     /// <summary>
     /// True once <see cref="Stop"/> has been called. The Run loop exits after
     /// the current <see cref="Run"/> returns; call <see cref="Stop"/> to end
     /// the kernel, this is the read side of it.
     /// </summary>
-    protected bool Stopped { get; private set; }
+    protected bool Stopped
+    {
+        get => _stopped;
+        private set => _stopped = value;
+    }
 
-    /// <summary>
-    /// Constructs a new Kernel instance.
-    /// </summary>
+    /// <summary>Constructs a new Kernel instance.</summary>
     public Kernel()
     {
         Serial.WriteString("[Kernel] Constructing Cosmos.Kernel.System.Kernel instance\n");
@@ -71,21 +76,15 @@ public abstract partial class Kernel
         // Finalizers on a thread of their own, as in .NET, rather than on the
         // thread that collected or allocated next, which may hold a plain
         // SpinLock a finalizer needs (KernelConsole allocates under its lock).
-        // The setter waits for the thread to begin, so it comes after the
-        // interrupts, which the scheduler's ticks need; the switch is off
-        // without a scheduler.
         if (Core.CosmosFeatures.FinalizerThreadEnabled)
         {
-
             Serial.WriteString("[Kernel] Starting the finalizer thread...\n");
             CoreGC.ThreadedFinalizer = true;
         }
 
         BootTiming.Mark("Finalizer setup complete");
 
-        // The driver stage: offers every node published so far to the
-        // drivers in the manifest, children included, and returns once
-        // every one of them has been offered.
+        // The driver stage offers every node and its children before OnBoot.
         Serial.WriteString("[Kernel] Starting drivers...\n");
         new MonolithicDriverHost().Start();
         BootTiming.Mark("Driver initialization complete");
@@ -93,38 +92,115 @@ public abstract partial class Kernel
 
         OnBoot();
         BootTiming.Mark("OnBoot complete");
-
         EarlyGop.Enabled = false;
-
 
         Serial.WriteString("[Kernel] Calling BeforeRun()...\n");
         BeforeRun();
         BootTiming.Mark("BeforeRun complete");
-
         Started = true;
-
 
         Serial.WriteString("[Kernel] Entering main loop...\n");
 
-        while (!Stopped)
+        // A routed local console already has a latched InputSignal supplied
+        // by the keyboard ISR. The boot thread is the scheduler's idle
+        // fallback, so it cannot park on that signal. Run the interactive
+        // lifecycle on an ordinary thread instead. Kernels that did not
+        // establish session routing keep the original execution context.
+        if (!Stopped && KernelFeatures.Scheduler && SessionManager.IsRoutingKeyboard)
         {
-
-            Serial.WriteString("[Kernel] Calling Run()...\n");
-
-            Run();
-            Serial.WriteString("[Kernel] Run() returned\n");
+            if (!TryRunScheduledMainLoop())
+            {
+                Serial.WriteString("[Kernel] Scheduled main loop unavailable; retaining boot-thread recovery path\n");
+                RunMainLoop();
+            }
+        }
+        else
+        {
+            RunMainLoop();
         }
 
         Serial.WriteString("[Kernel] Main loop exited, calling AfterRun()...\n");
         AfterRun();
 
-        // Halt the CPU to prevent returning to NativeAOT shutdown sequence
-        // The shutdown code tries to allocate memory which fails in kernel environment
+        // Halt the CPU to prevent returning to NativeAOT shutdown sequence.
         Serial.WriteString("[Kernel] Halting CPU...\n");
         while (true)
         {
             InternalCpu.Halt();
         }
+    }
+
+    /// <summary>
+    /// Runs the original lifecycle loop in its selected execution context.
+    /// Stop requests take effect between Run calls as before.
+    /// </summary>
+    private void RunMainLoop()
+    {
+        while (!Stopped)
+        {
+            Serial.WriteString("[Kernel] Calling Run()...\n");
+            Run();
+            Serial.WriteString("[Kernel] Run() returned\n");
+        }
+    }
+
+    /// <summary>
+    /// Starts the main loop once and leaves the boot CPU's idle thread free
+    /// to halt. The idle continuation never reads a keyboard queue. It only
+    /// observes lifecycle completion after being scheduled, and calls
+    /// AfterRun on the boot thread after the worker has finished its body.
+    /// </summary>
+    private bool TryRunScheduledMainLoop()
+    {
+        int completed = 0;
+        if (!KernelThread.TryStart(() =>
+        {
+            try
+            {
+                SchedulerThread? current = SchedulerManager.CurrentCpuState?.CurrentThread;
+                if (current is null || current.IsIdle)
+                {
+                    Serial.WriteString("[Kernel] Main loop refused: no ordinary scheduler thread\n");
+                    Stop();
+                    return;
+                }
+
+                // Default session selection already resolves this thread to
+                // tty1, without borrowing any virtual console's session.
+                Serial.WriteString("[Kernel] Primary main loop scheduler thread ID=");
+                Serial.WriteNumber(current.Id);
+                Serial.WriteString("; input waits can block\n");
+                RunMainLoop();
+            }
+            catch (Exception exception)
+            {
+                Serial.WriteString($"[Kernel] Scheduled main loop failed: {exception.Message}\n");
+                Stop();
+            }
+            finally
+            {
+                Volatile.Write(ref completed, 1);
+            }
+        }, out SchedulerThread? worker))
+        {
+            return false;
+        }
+
+        // The worker is created on CPU 0 by the existing KernelThread helper.
+        // Do not block the idle thread, which is required by the scheduler.
+        // A forcibly terminated main thread cannot strand the lifecycle.
+        while (Volatile.Read(ref completed) == 0 && worker.State != SchedulerThreadState.Dead)
+        {
+            InternalCpu.Halt();
+        }
+
+        if (Volatile.Read(ref completed) == 0)
+        {
+            Serial.WriteString("[Kernel] Primary main loop terminated before completing its body\n");
+            Stop();
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -141,9 +217,7 @@ public abstract partial class Kernel
 
         if (Core.CosmosFeatures.GraphicsEnabled)
         {
-
             Serial.WriteString("[Kernel] Initializing KernelConsole...\n");
-
             if (KernelConsole.Initialize())
             {
                 Serial.WriteString("[Kernel] KernelConsole initialized: ");
@@ -155,13 +229,11 @@ public abstract partial class Kernel
             else
             {
                 Serial.WriteString("[Kernel] WARNING: KernelConsole initialization failed!\n");
-
             }
         }
         else
         {
             Serial.WriteString("[Kernel] Graphics disabled via feature switch.\n");
-
         }
     }
 
@@ -187,9 +259,7 @@ public abstract partial class Kernel
     {
     }
 
-    /// <summary>
-    /// Signals the kernel to stop the main loop.
-    /// </summary>
+    /// <summary>Signals the kernel to stop the main loop.</summary>
     public void Stop()
     {
         Stopped = true;

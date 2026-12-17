@@ -1,6 +1,7 @@
 // BSD-3-Clause. Prepare an inactive application image using real process-owned pages.
 using System;
 using System.Runtime.InteropServices;
+using System.Buffers.Binary;
 using Cosmos.Kernel.Contracts.Abi;
 using Cosmos.Kernel.Core.Scheduler;
 using Cosmos.Kernel.Contracts.Memory;
@@ -135,6 +136,17 @@ internal sealed partial class OfflineAddressSpace
             {
                 return CabiNumbers.StatusIoError;
             }
+            // Only the fixed console fixture receives a scoped stdout handle.
+            bool input = command.AsSpan().SequenceEqual("cabi-input-fixture.elf"u8);
+            bool console = input || command.AsSpan().SequenceEqual("cabi-console-fixture.elf"u8);
+            if (console)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(start.AsSpan(40, 8), 1);
+            }
+            if (input)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(start.AsSpan(32, 8), 2);
+            }
             start.AsSpan().CopyTo(new Span<byte>(record.Address, CabiPageBytes));
             if (!space.CheckCabiCopy(low, plan[1], plan[2], start))
             {
@@ -179,9 +191,9 @@ internal sealed partial class OfflineAddressSpace
 
             // Explicit diagnostic selection; native entry also verifies the
             // complete RX page and each expected instruction boundary.
-            if (command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8))
+            if (console || command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8))
             {
-                result = space.CheckHardwareCabi(candidate, plan);
+                result = space.CheckHardwareCabi(candidate, plan, console, input);
             }
             else
             {
