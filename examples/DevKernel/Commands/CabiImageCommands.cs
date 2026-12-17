@@ -16,7 +16,7 @@ internal static class CabiImageCommands
         shell.Register("Tests", new ShellCommand
         {
             Name = "cabiimage",
-            Usage = "cabiimage [--live | --console | --input | --process | --process-system | --system | --install-system | file.elf]",
+            Usage = "cabiimage [--live | --irq | --console | --input | --process | --process-system | --system | --install-system | --install-shell | --shell | file.elf]",
             Description = "Prepare or run an approved CABI diagnostic; --system reads the protected disk",
             MaxArgs = 1,
             Execute = static (context, args) => Run(context, args),
@@ -39,13 +39,62 @@ internal static class CabiImageCommands
             Log.WriteString("[CABI SYSTEM INSTALL] " + reason + "\n");
             return;
         }
+        if (args.Count == 1 && args[0] == "--install-shell")
+        {
+            bool installed = SystemCommandStore.TryInstallShell(out string reason);
+            if (installed) { Terminal.Success(reason); }
+            else { Terminal.Error(reason); }
+            Log.WriteString("[CABI SHELL INSTALL] " + reason + "\n");
+            return;
+        }
+        if (args.Count == 1 && args[0] == "--shell")
+        {
+            if (!SystemCommandStore.TryRead("Shell", out byte[] shellImage, out string reason))
+            {
+                Terminal.Error(reason);
+                Log.WriteString("[CABI SHELL] " + reason + "\n");
+                return;
+            }
+            if (!shellImage.AsSpan().SequenceEqual(ApprovedShellImage.Create()))
+            {
+                Terminal.Error("Shell.elf differs from the approved build; activation refused.");
+                return;
+            }
+            long staged = MemoryDiagnostics.PrepareCabiImage(shellImage, "System:/Command/Shell.elf"u8.ToArray(),
+                out ulong shellEntry, out ulong shellStack, out ulong shellStartup, out ulong shellPages);
+            if (staged != 0)
+            {
+                Terminal.Error("Shell image preparation failed: " + staged);
+                Log.WriteString("[CABI SHELL] preparation status=" + staged + "\n");
+                return;
+            }
+            Terminal.Success("System:/Command/Shell.elf: mapped, launch context prepared, image retired.");
+            Terminal.InfoLine("Bytes", shellImage.Length.ToString());
+            Terminal.InfoLine("Entry", shellEntry.ToString("X16"));
+            Terminal.InfoLine("Stack top", shellStack.ToString("X16"));
+            Terminal.InfoLine("Startup", shellStartup.ToString("X16"));
+            Terminal.InfoLine("Owned pages", shellPages.ToString());
+            Terminal.InfoLine("Activation", "Not enabled: preemptible user entry outstanding.");
+            Log.WriteString("[CABI SHELL] prepared disk snapshot bytes=" + shellImage.Length + " pages=" + shellPages + "; not executed\n");
+            return;
+        }
         bool system = args.Count == 1 && args[0] == "--system";
         bool systemChild = args.Count == 1 && args[0] == "--process-system";
+        if (systemChild && !SystemCommandStore.TryRead("CabiChild", out _, out string missingReason))
+        {
+            // This is a diagnostic preflight only; the worker independently
+            // reads and admits the disk snapshot after handle publication.
+            Terminal.Error(missingReason);
+            Terminal.Info("Run cabiimage --install-system if the approved child is missing.");
+            Log.WriteString("[CABI SYSTEM SPAWN] preflight refused: " + missingReason + "\n");
+            return;
+        }
         bool childTest = systemChild || (args.Count == 1 && args[0] == "--process");
         bool input = args.Count == 1 && args[0] == "--input";
         bool console = args.Count == 1 && args[0] == "--console";
-        bool live = system || childTest || input || console || (args.Count == 1 && args[0] == "--live");
-        string name = system ? "System:/Command/CabiChild.elf" : childTest ? "cabi-process-fixture.elf" : input ? "cabi-input-fixture.elf" : console ? "cabi-console-fixture.elf" : live ? "cabi-hardware-fixture.elf" :
+        bool irqTest = args.Count == 1 && args[0] == "--irq";
+        bool live = irqTest || system || childTest || input || console || (args.Count == 1 && args[0] == "--live");
+        string name = irqTest ? "cabi-irq-fixture.elf" : system ? "System:/Command/CabiChild.elf" : childTest ? "cabi-process-fixture.elf" : input ? "cabi-input-fixture.elf" : console ? "cabi-console-fixture.elf" : live ? "cabi-hardware-fixture.elf" :
             args.Count == 0 ? "cabi-image-fixture.elf" : context.ResolveNormalized(args[0]);
         byte[] image;
         if (system)
@@ -67,7 +116,7 @@ internal static class CabiImageCommands
         }
         else if (live || args.Count == 0)
         {
-            image = Fixture(live, console, input, childTest);
+            image = Fixture(live, console, input, childTest, irqTest);
         }
         else
         {
@@ -103,7 +152,7 @@ internal static class CabiImageCommands
             : MemoryDiagnostics.PrepareCabiImage(image, Encoding.UTF8.GetBytes(name), out entry, out stack, out startup, out pages);
         if (status == 0)
         {
-            Terminal.Success(systemChild ? "CABI System process: 6 parent + 3 disk child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : system ? "CABI System fixture: disk ELF, 3 SYSCALL captures, exit 42, image retired." : childTest ? "CABI process fixture: 6 parent + 3 child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
+            Terminal.Success(irqTest ? "CABI IRQ fixture: real interrupts delivered, user context resumed, exit 42, image retired." : systemChild ? "CABI System process: 6 parent + 3 disk child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : system ? "CABI System fixture: disk ELF, 3 SYSCALL captures, exit 42, image retired." : childTest ? "CABI process fixture: 6 parent + 3 child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
                 "CABI image registered and retired (not executed).");
             Terminal.InfoLine("Entry", entry.ToString("X16"));
             Terminal.InfoLine("Stack top", stack.ToString("X16"));
@@ -113,6 +162,10 @@ internal static class CabiImageCommands
         else
         {
             Terminal.Error("CABI image preparation failed: " + status);
+            if (irqTest && status == -1600)
+            {
+                Terminal.Info("Fixture exited correctly, but no hardware interrupt was captured; IRQ handoff not proven.");
+            }
             if (live && status <= -2000 && status > -2600)
             {
                 long native = -status - 2000;
@@ -141,6 +194,7 @@ internal static class CabiImageCommands
                     40 => "Invalid application top-level page-table entry",
                     41 => "Invalid shadow-root arguments",
                     42 => "Fixture executable bytes do not match",
+                    44 => "Original IRQ gate is incompatible with safe handoff",
                     _ => "Unexpected hardware probe result",
                 };
                 Terminal.InfoLine("Hardware phase", (native / 100).ToString());
@@ -167,7 +221,7 @@ internal static class CabiImageCommands
     // A minimal ELF64 with RX code, RW data/BSS, an ABI note and NX stack.
     // The default fixture is never executed. The opt-in variant contains a
     // bounded, integer-only sequence independently checked by native entry.
-    private static byte[] Fixture(bool live, bool console, bool input, bool childTest)
+    private static byte[] Fixture(bool live, bool console, bool input, bool childTest, bool irqTest = false)
     {
         byte[] file = new byte[0x3000];
         file[0] = 0x7f; file[1] = 69; file[2] = 76; file[3] = 70;
@@ -184,7 +238,7 @@ internal static class CabiImageCommands
         ulong address = live ? 0x400000000000UL : 0x400000UL;
         U16(16, 2); U16(18, 62); U32(20, 1); U64(24, address); U64(32, 64);
         U16(52, 64); U16(54, 56); U16(56, 4);
-        Ph(0, 1, 5, 0x1000, address, childTest ? 234UL : input ? 261UL : console ? 165UL : live ? 58UL : 2UL, 4096, 4096);
+        Ph(0, 1, 5, 0x1000, address, childTest ? 234UL : input ? 261UL : console ? 165UL : live ? (irqTest ? 67UL : 58UL) : 2UL, 4096, 4096);
         Ph(1, 1, 6, 0x2000, address + 0x2000, 3, 8192, 4096);
         Ph(2, 4, 4, 0x300, 0, 52, 52, 4);
         Ph(3, 0x6474e551, 6, 0, 0, 0, 0, 16);
@@ -278,7 +332,13 @@ internal static class CabiImageCommands
                 0x0f, 0x05, 0x48, 0x83, 0xf8, 0xf7, 0x75, 0x0c, 0xb8, 0x00, 0x01, 0x00,
                 0x00, 0xbf, 0x2a, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x0f, 0x0b,
             };
-            program.CopyTo(file.AsSpan(0x1000));
+            if (irqTest)
+            {
+                // Finite integer workload, not a poll of any hardware or event.
+                new byte[] { 0xb9, 0, 0, 0, 4, 0xff, 0xc9, 0x75, 0xfc }.CopyTo(file, 0x1000);
+                program.CopyTo(file.AsSpan(0x1009));
+            }
+            else { program.CopyTo(file.AsSpan(0x1000)); }
         }
         else
         {

@@ -1,5 +1,6 @@
 /* Validate actual independently linked Shell ELF files. BSD-3-Clause. */
-#include "cabi_elf.h"
+#include "cabi_image.h"
+#include <string.h>
 #include "shell.h"
 #include <assert.h>
 #include <stdio.h>
@@ -17,6 +18,19 @@ static void check(const char *path,uint32_t arch){
     assert(cabi_elf_validate(data,(size_t)size,&policy,&plan)==CABI_STATUS_ABI_MISMATCH);
     policy.available_features=SHELL_REQUIRED;policy.architecture=arch==CABI_ARCH_X64?CABI_ARCH_ARM64:CABI_ARCH_X64;
     assert(cabi_elf_validate(data,(size_t)size,&policy,&plan)==CABI_STATUS_ABI_MISMATCH);
+    uint64_t words[CABI_IMAGE_WORDS];uint8_t startup[CABI_IMAGE_PAGE];
+    memset(words,0x5a,sizeof(words));memset(startup,0x5a,sizeof(startup));
+    assert(cabi_prepare_image(data,(size_t)size,(const uint8_t*)"Shell.elf",9,arch,
+        words,CABI_IMAGE_WORDS,startup,sizeof(startup))==CABI_STATUS_ABI_MISMATCH);
+    assert(words[0]==UINT64_C(0x5a5a5a5a5a5a5a5a) && startup[0]==0x5a);
+    assert(cabi_prepare_shell_image(data,(size_t)size,arch,words,CABI_IMAGE_WORDS,startup,sizeof(startup))==0);
+    assert(words[0]==plan.entry && words[6]==SHELL_REQUIRED && words[4]==3 && words[7]==16);
+    assert(startup[32]==2 && startup[40]==1 && startup[48]==1);
+    for(unsigned j=1;j<8;j++) assert(!startup[32+j] && !startup[40+j] && !startup[48+j]);
+    assert(!strcmp((char *)startup+96+8,"System:/Command/Shell.elf"));
+    memset(words,0x5a,sizeof(words));memset(startup,0x5a,sizeof(startup));
+    assert(cabi_prepare_shell_image(data,(size_t)size,policy.architecture,words,CABI_IMAGE_WORDS,startup,sizeof(startup))==CABI_STATUS_ABI_MISMATCH);
+    assert(words[0]==UINT64_C(0x5a5a5a5a5a5a5a5a) && startup[0]==0x5a);
     free(data);
 }
-int main(int argc,char **argv){assert(argc==3);check(argv[1],CABI_ARCH_X64);check(argv[2],CABI_ARCH_ARM64);puts("Actual linked Shell ELF validation and capability rejection: PASS");return 0;}
+int main(int argc,char **argv){assert(argc==3);check(argv[1],CABI_ARCH_X64);check(argv[2],CABI_ARCH_ARM64);puts("Actual linked Shell ELF validation, inactive launch preparation, handles and capability rejection: PASS");return 0;}

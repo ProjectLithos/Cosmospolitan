@@ -16,6 +16,13 @@
 #define CABI_INPUT_LENGTH 261u
 #define CABI_PROCESS_PHASE 48u
 #define CABI_PROCESS_LENGTH 234u
+#define CABI_IRQ_PREFIX 9u
+#define CABI_IRQ_LENGTH (CABI_PROBE_LENGTH+CABI_IRQ_PREFIX)
+/* State belongs to the kernel worker, never the application. */
+typedef struct { uint64_t vector,rcx,r11,phase; } cabi_irq_continuation;
+int cabi_irq_code_valid(const uint8_t *code,size_t size);
+int cabi_irq_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
+int cabi_irq_resume_valid(const cabi_x64_frame *frame,const cabi_irq_continuation *state,unsigned phase);
 int cabi_process_code_valid(const uint8_t *code,size_t size);
 int cabi_process_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
 int cabi_input_code_valid(const uint8_t *code,size_t size);
@@ -24,7 +31,9 @@ int cabi_console_code_valid(const uint8_t *code,size_t size);
 int cabi_console_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
 /* Hardware result 1=captured, 2=user fault; 20..29=refused before activation.
  * 30..36 give descriptor/TSS-specific preflight failures;
- * 37..42 identify fixture or shadow-root refusal.
+ * 37..42 identify fixture or shadow-root refusal; 44=IRQ gate refusal.
+ * IRQ variant additionally returns 3 only after restoring the kernel and
+ * delivering the captured vector; caller must resume the same phase.
  * The three phases are bounded integer-only code. No untrusted program is run. */
 int cabi_probe_code_valid(const uint8_t *code,size_t size);
 int cabi_probe_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
@@ -35,7 +44,11 @@ unsigned cabi_probe_descriptor_status(const uint8_t *gdt,uint16_t limit,
 /* Zero on success. Nonzero reason leaves dest unchanged. Both kernel
  * slots must be empty; the ordinary kernel root is not a diagnostic root. */
 unsigned cabi_probe_merge_status(uint64_t *dest,const uint64_t *kernel,const uint64_t *user);
+/* General inactive root constructor: conflict 43 for a kernel slot other
+ * than 128/255, 40 malformed user root, 41 overlapping buffers. */
+unsigned cabi_merge_application_root(uint64_t *dest,const uint64_t *kernel,const uint64_t *user);
 #if defined(__x86_64__)
 uint32_t cabi_probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase);
+uint32_t cabi_probe_hardware_irq(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,cabi_irq_continuation *state);
 #endif
 #endif

@@ -21,7 +21,8 @@ internal static class SystemCommandStore
     private const ulong BootLength = 1048576;
     private const int MaxImageBytes = 8 * 1024 * 1024;
     private const string ChildName = "CabiChild";
-    private const string StageName = "CABI.NEW";
+    private const string ChildStage = "CABI.NEW";
+    private const string ShellStage = "SHELL.NEW";
     private static int s_busy;
 
     internal static bool TryRead(string command, out byte[] image, out string reason)
@@ -75,11 +76,18 @@ internal static class SystemCommandStore
         }
     }
 
-    // Only the administrator diagnostic calls this method, with its exact
-    // built-in approved fixture. Never expose arbitrary write paths to users.
-    internal static bool TryInstallChild(byte[] fixture, out string reason)
+    // Only the administrator diagnostic calls these methods, with exact
+    // built-in approved images. Never expose arbitrary write paths to users.
+    internal static bool TryInstallChild(byte[] fixture, out string reason) =>
+        TryInstallApproved(ChildName, ChildStage, fixture, 0x3000, out reason);
+
+    // The caller supplies only the source-built, versioned Shell snapshot.
+    internal static bool TryInstallShell(out string reason) =>
+        TryInstallApproved("Shell", ShellStage, ApprovedShellImage.Create(), ApprovedShellImage.Length, out reason);
+
+    private static bool TryInstallApproved(string command, string stageName, byte[] fixture, int expectedLength, out string reason)
     {
-        if (fixture.Length != 0x3000)
+        if (fixture.Length != expectedLength || expectedLength <= 0 || expectedLength > MaxImageBytes)
         {
             reason = "Unexpected fixture size.";
             return false;
@@ -103,7 +111,7 @@ internal static class SystemCommandStore
             }
             try
             {
-                return Install(volume, fixture, out reason);
+                return Install(volume, command, stageName, fixture, out reason);
             }
             finally
             {
@@ -121,7 +129,7 @@ internal static class SystemCommandStore
         }
     }
 
-    private static bool Install(IVfsSuperblock volume, byte[] fixture, out string reason)
+    private static bool Install(IVfsSuperblock volume, string command, string stageName, byte[] fixture, out string reason)
     {
         IVfsInode root = volume.Root;
         if (!root.InodeOperations.Lookup(root, "Command", out IVfsInode? directory))
@@ -137,25 +145,25 @@ internal static class SystemCommandStore
             reason = "System:/Command is not a directory.";
             return false;
         }
-        string fileName = ChildName + ".elf";
+        string fileName = command + ".elf";
         IInodeOperations ops = directory.InodeOperations;
         if (ops.Lookup(directory, fileName, out _))
         {
             // Existing files are never truncated, overwritten or removed.
             if (ReadFile(directory, fileName, out byte[] existing, out _) && existing.AsSpan().SequenceEqual(fixture))
             {
-                reason = "Approved fixture already installed.";
+                reason = "Approved " + fileName + " already installed.";
                 return true;
             }
-            reason = "Existing CabiChild.elf differs; refusing to overwrite.";
+            reason = "Existing " + fileName + " differs; refusing to overwrite.";
             return false;
         }
-        if (ops.Lookup(directory, StageName, out _))
+        if (ops.Lookup(directory, stageName, out _))
         {
-            reason = "Existing CABI.NEW staging file; inspect it offline before retrying.";
+            reason = "Existing " + stageName + " staging file; inspect it offline before retrying.";
             return false;
         }
-        if (!ops.Create(directory, StageName, VfsMode.OwnerRead | VfsMode.OwnerWrite, out IVfsInode? staged) || staged.FileOperations is not IFileOperations fileOps)
+        if (!ops.Create(directory, stageName, VfsMode.OwnerRead | VfsMode.OwnerWrite, out IVfsInode? staged) || staged.FileOperations is not IFileOperations fileOps)
         {
             reason = "Cannot create staging file.";
             return false;
@@ -166,11 +174,11 @@ internal static class SystemCommandStore
         long count = fileOps.Write(open, fixture);
         if (count != fixture.Length)
         {
-            reason = "Short write to CABI.NEW; no executable published.";
+            reason = "Short write to " + stageName + "; no executable published.";
             return false;
         }
         open.Position = count;
-        if (!fileOps.Fsync(open) || !ReadFile(directory, StageName, out byte[] observed, out _) ||
+        if (!fileOps.Fsync(open) || !ReadFile(directory, stageName, out byte[] observed, out _) ||
             !observed.AsSpan().SequenceEqual(fixture))
         {
             reason = "Staged fixture verification failed; no executable published.";
@@ -178,7 +186,7 @@ internal static class SystemCommandStore
         }
         // Recheck destination, rename within the directory, and sync. This
         // is not a crash-atomic transaction on FAT; back up the disk first.
-        if (ops.Lookup(directory, fileName, out _) || !ops.Rename(directory, StageName, directory, fileName) ||
+        if (ops.Lookup(directory, fileName, out _) || !ops.Rename(directory, stageName, directory, fileName) ||
             !volume.SuperOperations.Sync(volume))
         {
             reason = "Unable to publish or sync staged fixture; inspect disk before retrying.";
@@ -189,7 +197,7 @@ internal static class SystemCommandStore
             reason = "Published fixture readback failed; inspect disk before retrying.";
             return false;
         }
-        reason = "Installed System:/Command/CabiChild.elf.";
+        reason = "Installed System:/Command/" + fileName + ".";
         return true;
     }
 

@@ -20,4 +20,9 @@
 int64_t cabi_prepare_image(const uint8_t *image,size_t size,const uint8_t *name,
     size_t name_size,uint32_t arch,uint64_t *words,size_t word_count,
     uint8_t *startup,size_t startup_capacity);
+/* Staging requirements, not live kernel capability flags. */
+#define CABI_IMAGE_SHELL_FEATURES (CABI_FEATURE_BOOTSTRAP | CABI_FEATURE_CONSOLE_WRITE | \
+    CABI_FEATURE_CONSOLE_STYLE | CABI_FEATURE_PROCESS_SPAWN_WAIT | CABI_FEATURE_CONSOLE_READ)
+int64_t cabi_prepare_shell_image(const uint8_t *image,size_t size,uint32_t arch,
+    uint64_t *words,size_t word_count,uint8_t *startup,size_t startup_capacity);
 #endif

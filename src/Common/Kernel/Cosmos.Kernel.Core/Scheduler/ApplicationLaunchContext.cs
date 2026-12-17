@@ -17,6 +17,8 @@ internal sealed class ApplicationLaunchContext
     // is private to the kernel; never expose the array or its address to user mode.
     internal ulong[] DeferredCall { get; } = new ulong[22];
 
+    // Required by this image; deliberately distinct from operational ABI flags.
+    internal ulong RequiredFeatures { get; init; }
     internal ApplicationHandles Handles { get; }
     internal ulong Root { get; }
     internal global::System.ReadOnlySpan<ulong> Registers => _registers;

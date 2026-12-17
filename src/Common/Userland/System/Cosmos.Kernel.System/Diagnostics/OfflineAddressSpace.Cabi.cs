@@ -50,6 +50,10 @@ internal static partial class RootSwitchProbe
     internal static unsafe partial long PrepareCabiImage(byte* image, nuint size, byte* name,
         nuint nameSize, uint arch, ulong* words, nuint wordCount, byte* startup, nuint capacity);
 
+    [LibraryImport("*", EntryPoint = "cabi_prepare_shell_image")]
+    internal static unsafe partial long PrepareCabiShellImage(byte* image, nuint size,
+        uint arch, ulong* words, nuint wordCount, byte* startup, nuint capacity);
+
     [LibraryImport("*", EntryPoint = "cabi_x64_initial_context")]
     internal static unsafe partial int InitialCabiContext(ulong entry, ulong stack, ulong startup,
         ulong* registers, nuint count);
@@ -91,14 +95,18 @@ internal sealed partial class OfflineAddressSpace
         {
             byte[] image = (byte[])executable.Clone();
             byte[] command = (byte[])name.Clone();
+            bool shellStage = command.AsSpan().SequenceEqual("System:/Command/Shell.elf"u8);
             ulong[] plan = new ulong[CabiPlanWords];
             byte[] start = new byte[CabiPageBytes];
             fixed (byte* imagePointer = image, namePointer = command, startupPointer = start)
             fixed (ulong* planPointer = plan)
             {
-                result = RootSwitchProbe.PrepareCabiImage(imagePointer, (nuint)image.Length,
-                    namePointer, (nuint)command.Length, CabiNumbers.ArchitectureX64,
-                    planPointer, (nuint)plan.Length, startupPointer, (nuint)start.Length);
+                result = shellStage
+                    ? RootSwitchProbe.PrepareCabiShellImage(imagePointer, (nuint)image.Length,
+                        CabiNumbers.ArchitectureX64, planPointer, (nuint)plan.Length, startupPointer, (nuint)start.Length)
+                    : RootSwitchProbe.PrepareCabiImage(imagePointer, (nuint)image.Length,
+                        namePointer, (nuint)command.Length, CabiNumbers.ArchitectureX64,
+                        planPointer, (nuint)plan.Length, startupPointer, (nuint)start.Length);
             }
             if (result != CabiNumbers.StatusOk) { return result; }
             // Recheck the internal bridge's counts and addresses before using them.
@@ -168,6 +176,7 @@ internal sealed partial class OfflineAddressSpace
                 return CabiNumbers.StatusIoError;
             }
             // Only the fixed console fixture receives a scoped stdout handle.
+            bool irqTest = command.AsSpan().SequenceEqual("cabi-irq-fixture.elf"u8);
             bool childTest = command.AsSpan().SequenceEqual("cabi-process-fixture.elf"u8);
             bool input = command.AsSpan().SequenceEqual("cabi-input-fixture.elf"u8);
             bool console = input || command.AsSpan().SequenceEqual("cabi-console-fixture.elf"u8);
@@ -206,7 +215,10 @@ internal sealed partial class OfflineAddressSpace
             entry = plan[0]; stack = plan[1]; startup = plan[2]; pages = space._account.Pages;
             // Do not place an application root in the diagnostic root slots.
             // Once registered, only the process lifecycle owns these frames.
-            ApplicationLaunchContext application = new(root.Physical, registers, console, input);
+            ApplicationLaunchContext application = new(root.Physical, registers, console || shellStage, input || shellStage)
+            {
+                RequiredFeatures = plan[6],
+            };
             ProcessRecord candidate = new(space._account, 0, 0, 0)
             {
                 Application = application,
@@ -225,10 +237,16 @@ internal sealed partial class OfflineAddressSpace
             pid = candidate.Id;
             // Explicit diagnostic selection; native entry also verifies the
             // complete RX page and each expected instruction boundary.
-            if (childTest || console || command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8) ||
+            if (shellStage)
+            {
+                // A real disk image now reaches the process-owned mapping and
+                // launch-context layer. Never send this to fixed native entry.
+                result = space.CheckStagedShell(candidate, start, plan);
+            }
+            else if (irqTest || childTest || console || command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8) ||
                 command.AsSpan().SequenceEqual("System:/Command/CabiChild.elf"u8))
             {
-                result = space.CheckHardwareCabi(candidate, plan, console, input, childTest);
+                result = space.CheckHardwareCabi(candidate, plan, console, input, childTest, irqTest);
                 if (result == CabiNumbers.StatusOk)
                 {
                     exitCode = unchecked((int)application.DeferredCall[21]);

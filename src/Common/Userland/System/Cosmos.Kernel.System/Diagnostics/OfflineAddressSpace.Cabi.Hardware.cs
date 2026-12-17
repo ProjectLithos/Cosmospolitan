@@ -17,6 +17,11 @@ internal static partial class RootSwitchProbe
     [LibraryImport("*", EntryPoint = "cabi_probe_hardware")]
     [SuppressGCTransition]
     internal static unsafe partial uint StepCabiHardware(ulong root, ulong workspace, ulong* frame, uint phase);
+
+    // Unlike the short IF-masked probe this entry can deliver an IRQ and
+    // schedule another kernel thread; do not suppress the transition.
+    [LibraryImport("*", EntryPoint = "cabi_probe_hardware_irq")]
+    internal static unsafe partial uint StepCabiHardwareIrq(ulong root, ulong workspace, ulong* frame, uint phase, ulong* continuation);
 }
 
 internal sealed partial class OfflineAddressSpace
@@ -55,12 +60,12 @@ internal sealed partial class OfflineAddressSpace
         return true;
     }
 
-    private long CheckHardwareCabi(ProcessRecord process, ulong[] plan, bool console, bool input, bool childTest)
+    private long CheckHardwareCabi(ProcessRecord process, ulong[] plan, bool console, bool input, bool childTest, bool irqTest = false)
     {
         ApplicationLaunchContext? application = process.Application;
         Frame? root = _root;
         if (application == null || root == null || plan[0] != CabiHardwareBase ||
-            plan[4] != 2 || plan[8] != CabiHardwareBase || plan[10] != (childTest ? 234UL : input ? 261UL : console ? 165UL : 58UL) || plan[11] != 4096 ||
+            plan[4] != 2 || plan[8] != CabiHardwareBase || plan[10] != (irqTest ? 67UL : childTest ? 234UL : input ? 261UL : console ? 165UL : 58UL) || plan[11] != 4096 ||
             plan[14] != 5 || plan[15] != CabiHardwareBase + 0x2000 || plan[18] != 8192 ||
             plan[21] != 6 || application.Root != root.Physical)
         {
@@ -91,7 +96,7 @@ internal sealed partial class OfflineAddressSpace
             {
                 if (!console)
                 {
-                    return RunHardwareCabi(process, application, root, workspace, plan[1], plan[2], false, false, childTest);
+                    return RunHardwareCabi(process, application, root, workspace, plan[1], plan[2], false, false, childTest, irqTest);
                 }
                 global::System.ConsoleColor foreground = global::System.Console.ForegroundColor;
                 global::System.ConsoleColor background = global::System.Console.BackgroundColor;
@@ -120,10 +125,14 @@ internal sealed partial class OfflineAddressSpace
     }
 
     private unsafe long RunHardwareCabi(ProcessRecord process, ApplicationLaunchContext application,
-        Frame root, Frame workspace, ulong stack, ulong startup, bool console, bool input, bool childTest)
+        Frame root, Frame workspace, ulong stack, ulong startup, bool console, bool input, bool childTest, bool irqTest = false)
     {
         Span<ulong> frame = stackalloc ulong[18];
         Span<ulong> request = stackalloc ulong[8];
+        Span<ulong> continuation = stackalloc ulong[4];
+        continuation.Clear();
+        uint interrupts = 0;
+        ulong firstVector = 0;
         Span<byte> data = stackalloc byte[8];
         // Consume the scheduler-owned initial register image, rather than
         // reconstructing an unrelated synthetic context. RCX/R11 are the
@@ -151,14 +160,24 @@ internal sealed partial class OfflineAddressSpace
                 return CabiNumbers.StatusCancelled;
             }
             request.Clear();
-            fixed (ulong* saved = frame)
+            while (true)
             {
-                // The native routine restores the original root, MSRs, IDT,
-                // GDT and TR before returning. It never invokes managed code.
-                uint got = RootSwitchProbe.StepCabiHardware(root.Physical, workspace.Physical, saved, childTest ? phase + 48u : input ? phase + 32u : console ? phase + 16u : phase);
-                if (got != 1) { return -2000L - phase * 100L - got; }
+                uint got;
+                fixed (ulong* saved = frame, irq = continuation)
+                {
+                    got = irqTest
+                        ? RootSwitchProbe.StepCabiHardwareIrq(root.Physical, workspace.Physical, saved, phase, irq)
+                        : RootSwitchProbe.StepCabiHardware(root.Physical, workspace.Physical, saved, childTest ? phase + 48u : input ? phase + 32u : console ? phase + 16u : phase);
+                }
+                if (got != 1 && !(irqTest && got == 3)) { return -2000L - phase * 100L - got; }
+                if (!NormalizeCabiHardwareTables(root, 39)) { return -1100L - phase; }
+                if (got == 1) { break; }
+                // A real IRQ returned the user context. Its ordinary handler
+                // already ran with the kernel root restored. No event polling.
+                if (interrupts == 0) { firstVector = continuation[0]; }
+                if (++interrupts > 4096 || process.Stopping || SchedulerManager.FindProcess(process.Id) != process)
+                { return CabiNumbers.StatusCancelled; }
             }
-            if (!NormalizeCabiHardwareTables(root, 39)) { return -1100L - phase; }
             ulong cs = frame[14], ss = frame[17];
             fixed (ulong* state = application.DeferredCall, saved = frame, args = request)
             {
@@ -180,6 +199,12 @@ internal sealed partial class OfflineAddressSpace
                 {
                     // Terminal state records the actual exit code and must
                     // never make a fourth application entry possible.
+                    if (irqTest)
+                    {
+                        global::Cosmos.Kernel.Core.IO.Serial.WriteString("[CABI IRQ] restored and delivered interrupts=" + interrupts +
+                            " firstVector=0x" + firstVector.ToString("X") + "\n");
+                        if (interrupts == 0) { return -1600L; }
+                    }
                     return application.DeferredCall[21] == 42 &&
                         RootSwitchProbe.ResumeCabi(state, process.Id, request[0], saved, cs, ss) == 0
                         ? CabiNumbers.StatusOk : -1400L - phase;

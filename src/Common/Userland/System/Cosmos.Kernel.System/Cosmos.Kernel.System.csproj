@@ -121,4 +121,47 @@
   <Target Name="CosmosSmpParkContextApi110" BeforeTargets="CoreCompile" DependsOnTargets="CosmosSmpThreadContextApi109">
     <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\..\..\..\tools\EnsureSmpParkContextApi110.ps1&quot;" />
   </Target>
+  <!-- The local API inventories are deliberately not replaced by an update.
+       Give Roslyn an intermediate copy containing the reviewed CABI entry.
+       If the developer already applied the 0.2.19 repair, use the normal
+       inventory unchanged; never introduce duplicate public API entries. -->
+  <Target Name="CosmosCabiSystemProcessApi20" BeforeTargets="CoreCompile"
+          DependsOnTargets="CosmosSmpParkContextApi110"
+          Condition="'$(CosmosTrackPublicApi)' == 'true'">
+    <PropertyGroup>
+      <_CabiApiSignature>static Cosmos.Kernel.System.Diagnostics.MemoryDiagnostics.PrepareCabiSystemProcess(byte[]! executable, System.Func&lt;byte[]?&gt;! readChild, out ulong entry, out ulong stack, out ulong startup, out ulong pages) -&gt; long</_CabiApiSignature>
+      <_CabiApiOriginal>$(MSBuildProjectDirectory)\PublicAPI.Unshipped.txt</_CabiApiOriginal>
+      <_CabiApiShipped>$(MSBuildProjectDirectory)\PublicAPI.Shipped.txt</_CabiApiShipped>
+      <_CabiApiOutputDir>$(IntermediateOutputPath)CabiApi\</_CabiApiOutputDir>
+      <_CabiApiEffective>$(_CabiApiOutputDir)PublicAPI.Unshipped.txt</_CabiApiEffective>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(_CabiApiOriginal)') Or !Exists('$(_CabiApiShipped)')"
+           Text="CABI public API registration requires the prepared project's shipped and unshipped API inventories." />
+    <ReadLinesFromFile File="$(_CabiApiOriginal)">
+      <Output TaskParameter="Lines" ItemName="_CabiApiPendingLines" />
+    </ReadLinesFromFile>
+    <ReadLinesFromFile File="$(_CabiApiShipped)">
+      <Output TaskParameter="Lines" ItemName="_CabiApiFrozenLines" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <_CabiApiKnown Include="@(_CabiApiPendingLines);@(_CabiApiFrozenLines)" />
+      <_CabiApiMatch Include="@(_CabiApiKnown->WithMetadataValue('Identity', '$(_CabiApiSignature)'))" />
+    </ItemGroup>
+    <MakeDir Directories="$(_CabiApiOutputDir)" Condition="'@(_CabiApiMatch)' == ''" />
+    <WriteLinesToFile File="$(_CabiApiEffective)"
+                      Lines="@(_CabiApiPendingLines);$(_CabiApiSignature)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8"
+                      Condition="'@(_CabiApiMatch)' == ''" />
+    <ItemGroup Condition="'@(_CabiApiMatch)' == ''">
+      <!-- The NuGet analyzer includes the canonical source inventory. Remove
+           it from this compilation only and substitute the effective copy. -->
+      <AdditionalFiles Remove="PublicAPI.Unshipped.txt;$(_CabiApiOriginal)" />
+      <AdditionalFiles Include="$(_CabiApiEffective)" />
+      <FileWrites Include="$(_CabiApiEffective)" />
+    </ItemGroup>
+    <Message Importance="high" Condition="'@(_CabiApiMatch)' == ''"
+             Text="[CABI] Missing System process API supplied in the intermediate analyzer inventory; local source inventory unchanged." />
+    <Message Importance="high" Condition="'@(_CabiApiMatch)' != ''"
+             Text="[CABI] System process public API already registered." />
+  </Target>
 </Project>
