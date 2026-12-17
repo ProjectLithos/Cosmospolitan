@@ -1,0 +1,81 @@
+/* Host tests for the fixed instruction sequence and privileged-entry preflight.
+ * Never executes SYSCALL or IRETQ on the host. BSD-3-Clause. */
+#include "cabi_x64_probe.h"
+#include "cabi_numbers.h"
+_Static_assert(CABI_CALL_PROCESS_GET_ID==0x101 && CABI_CALL_PROCESS_EXIT==0x100 && CABI_STATUS_INVALID_ADDRESS==-9,"fixture ABI constants");
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+static void frame_tests(void)
+{
+    cabi_x64_frame f={0};f.rip=CABI_PROBE_BASE;f.rsp=CABI_PROBE_STACK;f.rdi=CABI_PROBE_START;
+    assert(cabi_probe_frame_valid(&f,0,0));
+    f.rip++;assert(!cabi_probe_frame_valid(&f,0,0));f.rip--;
+    f.r8=1;assert(!cabi_probe_frame_valid(&f,0,0));f.r8=0;
+    f.r12=CABI_PROBE_START;f.rax=0x101;f.rdi=CABI_PROBE_STACK-8;f.rip=CABI_PROBE_BASE+15;
+    assert(cabi_probe_frame_valid(&f,0,1));
+    f.rdi++;assert(!cabi_probe_frame_valid(&f,0,1));f.rdi--;
+    f.rax=0;assert(cabi_probe_frame_valid(&f,1,0));
+    f.rax=0x101;f.rdi=CABI_PROBE_START;f.rip=CABI_PROBE_BASE+38;
+    assert(cabi_probe_frame_valid(&f,1,1));
+    f.rax=(uint64_t)-9;assert(cabi_probe_frame_valid(&f,2,0));
+    f.rax=0x100;f.rdi=42;f.rip=CABI_PROBE_BASE+56;
+    assert(cabi_probe_frame_valid(&f,2,1));
+    assert(!cabi_probe_frame_valid(&f,3,0));
+    f.rsp--;assert(!cabi_probe_frame_valid(&f,2,1));
+}
+static void root_tests(void)
+{
+    uint64_t k[512]={0},u[512]={0},d[512]={0},before[512];
+    k[256]=0x2007;k[511]=0x3003;u[128]=0x4007;u[255]=0x5007;
+    /* Regression: normal CR3 has both slots empty, not an active VM13 binding. */
+    assert(cabi_probe_merge_status(d,k,u)==0);
+    assert(d[128]==u[128] && d[255]==u[255] && d[256]==0x2003 && d[511]==k[511]);
+    assert(k[128]==0 && k[255]==0 && k[256]==0x2007);
+    memcpy(before,d,sizeof(d));
+    k[128]=0x1003;assert(cabi_probe_merge_status(d,k,u)==38);k[128]=0;
+    k[128]=0x1007;assert(cabi_probe_merge_status(d,k,u)==38);k[128]=0;
+    k[128]=0x1000;assert(cabi_probe_merge_status(d,k,u)==38);k[128]=0;
+    k[255]=1;assert(cabi_probe_merge_status(d,k,u)==39);k[255]=0;
+    u[256]=7;assert(cabi_probe_merge_status(d,k,u)==40);u[256]=0;
+    u[128]|=128;assert(cabi_probe_merge_status(d,k,u)==40);u[128]&=~UINT64_C(128);
+    u[255]=0;assert(cabi_probe_merge_status(d,k,u)==40);u[255]=0x5007;
+    u[128]=7;assert(cabi_probe_merge_status(d,k,u)==40);u[128]=0x4007;
+    assert(cabi_probe_merge_status(d,k,k)==41);
+    assert(!memcmp(before,d,sizeof(d)));
+    u[128]|=32;assert(cabi_probe_merge_status(d,k,u)==0);
+    assert(cabi_probe_merge_status(k,k,u)==41);
+}
+static void descriptor_tests(void)
+{
+    /* A valid GDT with a busy 64-bit TSS. Descriptor base is synthetic;
+     * the helper never dereferences it. */
+    uint8_t gdt[40]={0};
+    gdt[13]=0x9a;gdt[14]=0x20;gdt[21]=0x92;
+    gdt[24]=103;gdt[29]=0x8b;gdt[33]=0x80;gdt[34]=0xff;gdt[35]=0xff;
+    assert(cabi_probe_descriptor_status(gdt,39,8,16,24)==0);
+    assert(cabi_probe_descriptor_status(gdt,39,8,0,24)==0);
+    assert(cabi_probe_descriptor_status(gdt,39,8,16,0)==33);
+    assert(cabi_probe_descriptor_status(gdt,39,8,16,40)==33);
+    assert(cabi_probe_descriptor_status(gdt,39,8,24,24)==31);
+    assert(cabi_probe_descriptor_status(gdt,38,8,16,24)==31);
+    gdt[29]=0x89;assert(cabi_probe_descriptor_status(gdt,39,8,16,24)==33);gdt[29]=0x8b;
+    gdt[24]=102;assert(cabi_probe_descriptor_status(gdt,39,8,16,24)==33);gdt[24]=103;
+    gdt[21]=0x9a;assert(cabi_probe_descriptor_status(gdt,39,8,16,24)==32);gdt[21]=0x92;
+    gdt[33]=0;gdt[34]=0;gdt[35]=0;
+    assert(cabi_probe_descriptor_status(gdt,39,8,16,24)==34);
+    gdt[26]=0x80;assert(cabi_probe_descriptor_status(gdt,39,8,16,24)==0);
+    gdt[33]=0x80;assert(cabi_probe_descriptor_status(gdt,39,8,16,24)==34);
+    assert(CABI_PROBE_PAGES==CABI_PROBE_ANCHOR_PAGES+3u);
+}
+int main(int argc,char **argv)
+{
+    assert(argc==2);FILE *file=fopen(argv[1],"rb");assert(file);
+    uint8_t code[4096]={0};assert(fread(code,1,sizeof(code),file)==CABI_PROBE_LENGTH);assert(feof(file));assert(!fclose(file));
+    assert(cabi_probe_code_valid(code,sizeof(code)));
+    assert(!cabi_probe_code_valid(code,CABI_PROBE_LENGTH));
+    for(size_t i=0;i<sizeof(code);i++){code[i]^=1;assert(!cabi_probe_code_valid(code,sizeof(code)));code[i]^=1;}
+    frame_tests();root_tests();descriptor_tests();
+    puts("CABI hardware fixture, frame, descriptor and shadow-root preflight PASS (host only)");
+    return 0;
+}

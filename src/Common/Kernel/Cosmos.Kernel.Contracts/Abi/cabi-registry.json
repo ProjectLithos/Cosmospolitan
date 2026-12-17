@@ -85,7 +85,8 @@
     "Filesystem": 5,
     "Ipc": 6,
     "Tls": 7,
-    "ManagedRuntime": 8
+    "ManagedRuntime": 8,
+    "ConsoleRead": 9
   },
   "architecture": {
     "X64": 1,
@@ -99,6 +100,8 @@
   "layouts": {
     "AbiInfo": 40,
     "StartupInfo": 80,
-    "ConsoleStyle": 16
+    "ConsoleStyle": 16,
+    "SpawnHeader": 40,
+    "WaitResult": 16
   }
 }

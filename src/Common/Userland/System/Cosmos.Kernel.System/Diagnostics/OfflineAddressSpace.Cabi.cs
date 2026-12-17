@@ -12,7 +12,7 @@ namespace Cosmos.Kernel.System.Diagnostics;
 public static partial class MemoryDiagnostics
 {
     /// <summary>Prepare and register an inactive CABI image, then retire it through the scheduler.
-    /// No user code is run and no capability is advertised.</summary>
+    /// Only the exact opt-in hardware diagnostic fixture may execute; no live capability is advertised.</summary>
     public static long PrepareCabiImage(byte[] executable, byte[] name, out ulong entry,
         out ulong stack, out ulong startup, out ulong pages)
     {
@@ -172,7 +172,22 @@ internal sealed partial class OfflineAddressSpace
             }
 
             process = candidate;
-            result = candidate.Id != 0 ? CabiNumbers.StatusOk : CabiNumbers.StatusIoError;
+            if (candidate.Id == 0)
+            {
+                return CabiNumbers.StatusIoError;
+            }
+
+            // Explicit diagnostic selection; native entry also verifies the
+            // complete RX page and each expected instruction boundary.
+            if (command.AsSpan().SequenceEqual("cabi-hardware-fixture.elf"u8))
+            {
+                result = space.CheckHardwareCabi(candidate, plan);
+            }
+            else
+            {
+                result = space.CheckDeferredCabi(candidate, plan[0], plan[1], plan[2])
+                    ? CabiNumbers.StatusOk : CabiNumbers.StatusIoError;
+            }
         }
         catch (OutOfMemoryException) { result = CabiNumbers.StatusOutOfMemory; }
         finally

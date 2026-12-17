@@ -12,6 +12,10 @@ internal sealed class ApplicationLaunchContext
         _registers = (ulong[])registers.Clone();
     }
 
+    // One inactive thread in this development profile. Native handoff state
+    // is private to the kernel; never expose the array or its address to user mode.
+    internal ulong[] DeferredCall { get; } = new ulong[22];
+
     internal ulong Root { get; }
     internal global::System.ReadOnlySpan<ulong> Registers => _registers;
 }

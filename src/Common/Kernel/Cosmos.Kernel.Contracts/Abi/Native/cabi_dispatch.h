@@ -1,6 +1,6 @@
 #ifndef CABI_DISPATCH_H
 #define CABI_DISPATCH_H
-#include "cabi.h"
+#include "cabi_process.h"
 
 /* A trusted kernel supplies one provider per invocation, bound to the actual
  * current process. Never construct it from application data. Pin must validate
@@ -24,6 +24,14 @@ typedef struct {
     int64_t (*console_get_style)(void *, uint64_t, cabi_console_style *);
     int64_t (*console_clear)(void *, uint64_t);
     int64_t (*console_get_size)(void *, uint64_t, uint32_t *, uint32_t *);
+    /* Spawn resolves the basename on trusted System storage, checks parent
+     * handle rights, and publishes a child and its handle atomically on OK.
+     * No child/handle may survive a failed spawn. Pointers are borrowed only
+     * during this callback. Wait returns a stable terminal result; it does
+     * not consume it. Close releases the process handle, not the child. */
+    int64_t (*process_spawn)(void *, const cabi_spawn_header *, const uint8_t *, size_t, uint64_t *);
+    int64_t (*process_wait)(void *, uint64_t, uint64_t, cabi_wait_result *);
+    int64_t (*process_get_id)(void *, uint64_t *);
 } cabi_provider;
 
 /* One entry from a trusted architecture trap; all six slots are u64. */

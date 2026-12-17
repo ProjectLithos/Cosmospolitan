@@ -56,3 +56,26 @@ public struct CabiElfNote
     [FieldOffset(16)] public uint RuntimeProfile;
     [FieldOffset(20)] public uint Flags;
 }
+
+/// <summary>Draft command-spawn packet header followed by packed UTF-8 arguments.</summary>
+[StructLayout(LayoutKind.Explicit, Size = 40)]
+public struct CabiSpawnHeader
+{
+    [FieldOffset(0)] public uint Size;
+    [FieldOffset(4)] public uint Argc;
+    [FieldOffset(8)] public uint Flags;
+    [FieldOffset(12)] public uint Reserved;
+    [FieldOffset(16)] public ulong StdinHandle;
+    [FieldOffset(24)] public ulong StdoutHandle;
+    [FieldOffset(32)] public ulong StderrHandle;
+}
+
+/// <summary>Draft stable process termination result, independent of kernel objects.</summary>
+[StructLayout(LayoutKind.Explicit, Size = 16)]
+public struct CabiWaitResult
+{
+    [FieldOffset(0)] public uint Size;
+    [FieldOffset(4)] public uint Kind;
+    [FieldOffset(8)] public int ExitCode;
+    [FieldOffset(12)] public uint Reserved;
+}

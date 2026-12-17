@@ -160,6 +160,55 @@ int64_t cabi_dispatch(const cabi_provider *p, uint64_t number, const uint64_t a[
             p->unpin(p->context, rows_cookie); p->unpin(p->context, out_cookie);
             return status;
         }
+        case CABI_CALL_PROCESS_GET_ID: {
+            if (!p->process_get_id) return CABI_STATUS_NOT_SUPPORTED;
+            if (!zero_tail(a, 1)) return CABI_STATUS_INVALID_ARGUMENT;
+            status = pin(p, a[0], 8, 1, &out, &out_cookie);
+            if (status != CABI_STATUS_OK) return status;
+            uint64_t pid = 0;
+            status = p->process_get_id(p->context, &pid);
+            if (status == CABI_STATUS_OK && !pid) status = CABI_STATUS_IO_ERROR;
+            if (status == CABI_STATUS_OK) copy_bytes(out, &pid, 8);
+            p->unpin(p->context, out_cookie);
+            return status;
+        }
+        case CABI_CALL_PROCESS_SPAWN: {
+            if (!p->process_spawn) return CABI_STATUS_NOT_SUPPORTED;
+            if (!zero_tail(a, 3) || a[1] <= sizeof(cabi_spawn_header) ||
+                a[1] > CABI_SPAWN_MAX_BYTES || overlap(a[0], (size_t)a[1], a[2], 8))
+                return CABI_STATUS_INVALID_ARGUMENT;
+            status = pin(p, a[2], 8, 1, &out, &out_cookie);
+            if (status != CABI_STATUS_OK) return status;
+            void *input, *input_cookie;
+            status = pin(p, a[0], (size_t)a[1], 0, &input, &input_cookie);
+            if (status != CABI_STATUS_OK) { p->unpin(p->context, out_cookie); return status; }
+            cabi_spawn_header h;
+            uint8_t bytes[CABI_SPAWN_MAX_BYTES-sizeof(h)];
+            size_t n = (size_t)a[1]-sizeof(h);
+            copy_bytes(&h, input, sizeof(h));
+            copy_bytes(bytes, (const uint8_t *)input+sizeof(h), n);
+            p->unpin(p->context, input_cookie);
+            uint64_t child = 0;
+            status = cabi_spawn_valid(&h, bytes, n) ?
+                p->process_spawn(p->context, &h, bytes, n, &child) : CABI_STATUS_INVALID_ARGUMENT;
+            if (status == CABI_STATUS_OK && !child) status = CABI_STATUS_IO_ERROR;
+            if (status == CABI_STATUS_OK) copy_bytes(out, &child, 8);
+            p->unpin(p->context, out_cookie);
+            return status;
+        }
+        case CABI_CALL_PROCESS_WAIT: {
+            if (!p->process_wait) return CABI_STATUS_NOT_SUPPORTED;
+            if (!a[0] || !zero_tail(a, 4)) return CABI_STATUS_INVALID_ARGUMENT;
+            if (a[3] < sizeof(cabi_wait_result)) return CABI_STATUS_BUFFER_TOO_SMALL;
+            status = pin(p, a[2], sizeof(cabi_wait_result), 1, &out, &out_cookie);
+            if (status != CABI_STATUS_OK) return status;
+            cabi_wait_result result = {0};
+            status = p->process_wait(p->context, a[0], a[1], &result);
+            if (status == CABI_STATUS_OK && !cabi_wait_valid(&result)) status = CABI_STATUS_IO_ERROR;
+            if (status == CABI_STATUS_OK) copy_bytes(out, &result, sizeof(result));
+            p->unpin(p->context, out_cookie);
+            return status;
+        }
         case CABI_CALL_PROCESS_EXIT: {
             if (!p->process_exit) return CABI_STATUS_NOT_SUPPORTED;
             int32_t code = (int32_t)(uint32_t)a[0];

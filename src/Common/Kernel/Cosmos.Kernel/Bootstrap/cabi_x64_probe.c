@@ -1,0 +1,284 @@
+/* BSD-3-Clause. A bounded SYSCALL/IRETQ proof, exclusively for a fixed fixture.
+ * Unlike the production entry seam this does not swap GS or schedule user code.
+ * Kernel GS remains installed throughout; the fixture never accesses GS or SIMD.
+ * Interrupts stay disabled until the original root, descriptor tables and MSRs
+ * have been restored. No C or managed service is invoked in the user-root window.
+ * NMI/MC/DF use private emergency IST stacks and native fail-stop gates
+ * during the bounded probe. Never generalize this path
+ * to arbitrary executables or advertise it as an operational production ABI. */
+#include "cabi_x64_probe.h"
+#if defined(__x86_64__)
+#include "x64_user_entry.h"
+#endif
+static const uint8_t program[CABI_PROBE_LENGTH]={
+    0x49,0x89,0xfc,0xb8,0x01,0x01,0x00,0x00,0x48,0x8d,0x7c,0x24,0xf8,0x0f,0x05,
+    0x48,0x85,0xc0,0x75,0x24,0x48,0x83,0x7c,0x24,0xf8,0x00,0x74,0x1c,0xb8,0x01,
+    0x01,0x00,0x00,0x4c,0x89,0xe7,0x0f,0x05,0x48,0x83,0xf8,0xf7,0x75,0x0c,0xb8,
+    0x00,0x01,0x00,0x00,0xbf,0x2a,0x00,0x00,0x00,0x0f,0x05,0x0f,0x0b};
+int cabi_probe_code_valid(const uint8_t *code,size_t size)
+{
+    if(!code || size!=4096) return 0;
+    for(size_t i=0;i<size;i++) if(code[i]!=(i<sizeof(program)?program[i]:0)) return 0;
+    return 1;
+}
+int cabi_probe_frame_valid(const cabi_x64_frame *f,unsigned phase,int captured)
+{
+    static const unsigned offsets[]={0,15,38,56};
+    if(!f || phase>=3 || (captured!=0 && captured!=1) || f->rsp!=CABI_PROBE_STACK ||
+        f->rip!=CABI_PROBE_BASE+offsets[phase+(unsigned)captured] ||
+        f->r15 || f->r14 || f->r13 || f->rbp || f->rbx || f->r9 || f->r8 || f->r10 || f->rdx || f->rsi) return 0;
+    if(!captured && phase==0) return !f->r12 && !f->rax && f->rdi==CABI_PROBE_START;
+    if(f->r12!=CABI_PROBE_START) return 0;
+    if(captured) return f->rax==(phase==2?0x100u:0x101u) &&
+        f->rdi==(phase==0?CABI_PROBE_STACK-8:phase==1?CABI_PROBE_START:42u);
+    return f->rax==(phase==1?0:UINT64_C(0xfffffffffffffff7)) &&
+        f->rdi==(phase==1?CABI_PROBE_STACK-8:CABI_PROBE_START);
+}
+/* The ordinary kernel root has no VM13 diagnostic mapping. Build a new
+ * shadow root only when BOTH fixture slots are vacant. An occupied slot
+ * is a genuine conflict; never replace an existing kernel mapping.
+ * Validate all inputs before writing a single destination entry. */
+unsigned cabi_probe_merge_status(uint64_t *dest,const uint64_t *kernel,const uint64_t *user)
+{
+    if(!dest || !kernel || !user || dest==kernel || dest==user || kernel==user) return 41;
+    if(kernel[128]) return 38;
+    if(kernel[255]) return 39;
+    for(unsigned i=0;i<512;i++){
+        uint64_t v=user[i];
+        if(i==128 || i==255){if((v&~(CABI_PROBE_MASK|UINT64_C(0x20)))!=7 || !(v&CABI_PROBE_MASK)) return 40;}
+        else if(v) return 40;
+    }
+    for(unsigned i=0;i<512;i++) dest[i]=(i==128 || i==255)?user[i]:kernel[i]&~UINT64_C(4);
+    return 0;
+}
+/* The live GDT and TSS may be in either canonical half: their contents are
+ * copied while the original root is selected. No user mapping is dereferenced. */
+static int canonical_range(uint64_t base,uint64_t last_offset)
+{
+    if(!base || last_offset>UINT64_MAX-base) return 0;
+    uint64_t end=base+last_offset;
+    return end<UINT64_C(0x0000800000000000) || base>=UINT64_C(0xffff800000000000);
+}
+static uint64_t tss_base(const uint8_t *d)
+{
+    return (uint64_t)d[2]|((uint64_t)d[3]<<8)|((uint64_t)d[4]<<16)|((uint64_t)d[7]<<24)|
+        ((uint64_t)d[8]<<32)|((uint64_t)d[9]<<40)|((uint64_t)d[10]<<48)|((uint64_t)d[11]<<56);
+}
+unsigned cabi_probe_descriptor_status(const uint8_t *gdt,uint16_t limit,
+    uint16_t cs,uint16_t ss,uint16_t tr)
+{
+    if(!gdt || (limit&7u)!=7u || limit>4063u || !cs || (cs&7u) ||
+        (unsigned)cs+15u>limit || (ss && ss!=cs+8u)) return 31;
+    if((gdt[cs+5]&0xfeu)!=0x9au || (gdt[cs+6]&0x60u)!=0x20u ||
+        (gdt[cs+13]&0xfeu)!=0x92u) return 32;
+    if(!tr || (tr&7u) || (unsigned)tr+15u>limit ||
+        gdt[tr+5]!=0x8bu || (gdt[tr+6]&0x80u) ||
+        (unsigned)(gdt[tr]+256u*gdt[tr+1]+65536u*(gdt[tr+6]&15u))<103u) return 33;
+    if(!canonical_range(tss_base(gdt+tr),103u)) return 34;
+    return 0;
+}
+#if defined(__x86_64__) && !defined(CABI_PROBE_HOST_TEST)
+extern uint64_t __get_limine_hhdm_offset(void);
+extern uint32_t __cosmos_runtime_current_cpu_block_verified(void);
+extern const void *__cosmos_runtime_cpu_block(uint32_t logical);
+extern uint32_t __cosmos_smp_bsp_index(void);
+extern void __cosmos_ap_tss_install100(uint32_t cpu);
+extern uint32_t __cosmos_ap_tss_status100(uint32_t cpu);
+extern void __cosmos_serial_write(const char *message);
+extern void __cosmos_serial_write_hex_u64(uint64_t value);
+/* Descriptor layout and stack continuation are private to this diagnostic. */
+struct __attribute__((packed)) descriptor_ptr {uint16_t limit;uint64_t base;};
+struct __attribute__((packed)) gate {uint16_t lo,selector;uint8_t ist,attr;uint16_t mid;uint32_t hi,zero;};
+struct probe_anchor {uint64_t saved_rsp,kernel_ss,cs,ss;};
+_Static_assert(sizeof(struct gate)==16,"IDT gate");
+_Static_assert(sizeof(struct probe_anchor)==32,"assembly continuation");
+extern uint32_t __attribute__((sysv_abi)) cabi_probe_enter(struct probe_anchor *a);
+extern void cabi_probe_gate(void),cabi_probe_fault(void),cabi_probe_fault_error(void),cabi_probe_emergency(void);
+__asm__(
+".text\n.p2align 4\n.global cabi_probe_enter\ncabi_probe_enter:\n"
+"push %rbp; push %rbx; push %r12; push %r13; push %r14; push %r15\n"
+"mov %rsp,0(%rdi); xor %eax,%eax; mov %ss,%ax; mov %rax,8(%rdi)\n"
+"mov %rdi,%gs:32; lea -144(%rdi),%rsp\n"
+"pop %r15; pop %r14; pop %r13; pop %r12; pop %rbp; pop %rbx; pop %r9; pop %r8\n"
+"pop %r10; pop %rdx; pop %rsi; pop %rdi; pop %rax; xor %ecx,%ecx; xor %r11d,%r11d; iretq\n"
+".global cabi_probe_gate\ncabi_probe_gate:\n"
+/* SYSCALL has not switched RSP. The trusted anchor is in the existing GS block. */
+"xchg %rsp,%gs:32; pushq 24(%rsp); pushq %gs:32; push %r11; pushq 40(%rsp); push %rcx\n"
+"push %rax; push %rdi; push %rsi; push %rdx; push %r10; push %r8; push %r9\n"
+"push %rbx; push %rbp; push %r12; push %r13; push %r14; push %r15; cld\n"
+"lea 144(%rsp),%rax; mov $1,%edx; jmp 8f\n"
+".global cabi_probe_fault\ncabi_probe_fault:\npushq $0\n"
+".global cabi_probe_fault_error\ncabi_probe_fault_error:\n"
+"cld; testb $3,16(%rsp); jz 9f; lea 48(%rsp),%rax; mov $2,%edx\n"
+"8: movq $0,%gs:32; mov 8(%rax),%rcx; mov %cx,%ss; mov 0(%rax),%rsp\n"
+"pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx; pop %rbp; mov %edx,%eax; ret\n"
+".global cabi_probe_emergency\ncabi_probe_emergency:\n"
+"9: cli; hlt; jmp 9b\n");
+static uint64_t read_msr(uint32_t id){uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(id));return ((uint64_t)hi<<32)|lo;}
+static void write_msr(uint32_t id,uint64_t v){__asm__ volatile("wrmsr"::"c"(id),"a"((uint32_t)v),"d"((uint32_t)(v>>32)):"memory");}
+static int high(uint64_t a){return a>=UINT64_C(0xffff800000000000);}
+static int physical(uint64_t p,uint64_t offset,unsigned bits){return p && !(p&~CABI_PROBE_MASK) && bits>=32 && bits<=52 && !(p>>bits) && offset<=UINT64_MAX-p-4095;}
+static void bytes_copy(void *d,const void *s,size_t n){volatile uint8_t *dst=d;const volatile uint8_t *src=s;for(size_t i=0;i<n;i++)dst[i]=src[i];}
+static void gate_set(struct gate *g,void (*target)(void),uint16_t cs){uint64_t a=(uintptr_t)target;*g=(struct gate){(uint16_t)a,cs,0,0x8e,(uint16_t)(a>>16),(uint32_t)(a>>32),0};}
+static void fatal(void){for(;;)__asm__ volatile("cli; hlt":::"memory");}
+static const uint8_t *code_page(const uint64_t *root,uint64_t offset,unsigned bits)
+{
+    /* Fixed code is at the first leaf of slot 128; intermediate pointers
+     * must be ordinary user tables, never large-page or kernel aliases. */
+    uint64_t v=root[128];
+    for(unsigned i=0;i<3;i++){
+        uint64_t p=v&CABI_PROBE_MASK;
+        if(!physical(p,offset,bits) || (v&~(CABI_PROBE_MASK|UINT64_C(0x20)))!=7) return 0;
+        v=((const uint64_t *)(uintptr_t)(offset+p))[0];
+    }
+    uint64_t p=v&CABI_PROBE_MASK;
+    return physical(p,offset,bits) && (v&~(CABI_PROBE_MASK|UINT64_C(0x20)))==5?(const uint8_t *)(uintptr_t)(offset+p):0;
+}
+uint32_t cabi_probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase)
+{
+    if(!cabi_probe_frame_valid(frame,phase,0))return 20;
+    uint64_t flags;__asm__ volatile("pushfq; pop %0; cli":"=r"(flags)::"memory");
+    uint32_t result=21,cpu=UINT32_MAX;
+    uint64_t kernel_rsp=0, kernel_slot128=0, kernel_slot255=0, user_slot128=0, user_slot255=0;
+    uint64_t old,cr4,cr2;uint16_t cs,ss,tr,ds,es;
+    struct descriptor_ptr gd,id;
+    __asm__ volatile("mov %%cr3,%0; mov %%cr4,%1; mov %%cr2,%2":"=r"(old),"=r"(cr4),"=r"(cr2));
+    __asm__ volatile("mov %%cs,%0; mov %%ss,%1; str %2; mov %%ds,%3; mov %%es,%4":"=r"(cs),"=r"(ss),"=r"(tr),"=r"(ds),"=r"(es));
+    __asm__ volatile("sgdt %0; sidt %1":"=m"(gd),"=m"(id)::"memory");
+    uint32_t a,b,c,d;__asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000000u),"c"(0));
+    if(a<0x80000008u)goto done;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000001u),"c"(0));
+    if(!(d&(1u<<11)) || !(d&(1u<<20)))goto done;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000008u),"c"(0));
+    unsigned bits=a&255u;
+    uint64_t offset=__get_limine_hhdm_offset(),efer=read_msr(0xc0000080u);
+    /* Four-level paging, no PCID or CET in this diagnostic profile; NX is mandatory.
+     * Do not alter these CPU policies. SMEP/SMAP stay unchanged. */
+    if(!high(offset) || (offset&4095) || (cr4&((1ULL<<12)|(1ULL<<17)|(1ULL<<23))) ||
+        (efer&0xd00)!=0xd00 || !physical(old,offset,bits) || !physical(root,offset,bits) ||
+        !physical(workspace,offset,bits) || workspace>UINT64_MAX-(CABI_PROBE_PAGES-1u)*4096u ||
+        !physical(workspace+(CABI_PROBE_PAGES-1u)*4096u,offset,bits) || root==old ||
+        (root>=workspace && root-workspace<CABI_PROBE_PAGES*4096u) || (old>=workspace && old-workspace<CABI_PROBE_PAGES*4096u))goto done;
+    result=22;
+    cpu=__cosmos_runtime_current_cpu_block_verified();
+    const void *block=__cosmos_runtime_cpu_block(cpu);uint64_t slot;
+    if(!block || !high((uintptr_t)block) || read_msr(0xc0000101u)!=(uintptr_t)block)goto done;
+    __asm__ volatile("mov %%gs:32,%0":"=r"(slot));if(slot)goto done;
+    result=30;
+    __asm__ volatile("mov %%rsp,%0":"=r"(kernel_rsp));
+    if(!high(kernel_rsp) || !canonical_range(gd.base,gd.limit) ||
+        !canonical_range(id.base,id.limit) || id.limit!=4095 ||
+        (gd.limit&7u)!=7u || gd.limit>4063u)goto done;
+    const uint8_t *liveg=(const uint8_t *)(uintptr_t)gd.base;
+    unsigned descriptor=cabi_probe_descriptor_status(liveg,gd.limit,cs,ss,tr);
+    /* Limine may leave TR unset (or referencing a prior GDT) on the BSP.
+     * Use the same checked installer as ring113_local, only on logical CPU 0.
+     * The installer uses the Limine index, not the scheduler logical index.
+     * It preserves existing code/data descriptors. Refresh all live state
+     * before constructing a private GDT; the installed TSS is retained. */
+    if(descriptor==33u && cpu==0u){
+        uint32_t bsp=__cosmos_smp_bsp_index();
+        __cosmos_ap_tss_install100(bsp);
+        result=35;
+        if(__cosmos_ap_tss_status100(bsp)!=1u)goto done;
+        __asm__ volatile("str %0; sgdt %1":"=r"(tr),"=m"(gd)::"memory");
+        result=36;
+        if(!canonical_range(gd.base,gd.limit))goto done;
+        liveg=(const uint8_t *)(uintptr_t)gd.base;
+        descriptor=cabi_probe_descriptor_status(liveg,gd.limit,cs,ss,tr);
+    }
+    if(descriptor){result=descriptor;goto done;}
+    uint64_t oldtss=tss_base(liveg+tr);
+    uint8_t *w=(uint8_t *)(uintptr_t)(offset+workspace),*g=w+4096,*tss=w+3*4096;
+    struct gate *table=(struct gate *)(void *)(w+2*4096);
+    struct probe_anchor *anchor=(struct probe_anchor *)(void *)(w+CABI_PROBE_ANCHOR_PAGES*4096u-sizeof(*anchor));
+    cabi_x64_frame *saved=(cabi_x64_frame *)(void *)((uint8_t *)anchor-sizeof(*saved));
+    const uint64_t *user=(const uint64_t *)(uintptr_t)(offset+root);
+    const uint64_t *kernel=(const uint64_t *)(uintptr_t)(offset+old);
+    kernel_slot128=kernel[128];kernel_slot255=kernel[255];
+    user_slot128=user[128];user_slot255=user[255];
+    result=cabi_probe_merge_status((uint64_t *)(void *)w,kernel,user);
+    if(result)goto done;
+    const uint8_t *code=code_page(user,offset,bits);
+    result=37;
+    if(!code)goto done;
+    result=42;
+    if(!cabi_probe_code_valid(code,4096))goto done;
+    bytes_copy(g,liveg,(size_t)gd.limit+1);bytes_copy(table,(const void *)(uintptr_t)id.base,4096);
+    bytes_copy(tss,(const void *)(uintptr_t)oldtss,104);
+    result=25;
+    /* The BSP IDT is permitted to have IST=0 during ordinary kernel work.
+     * The temporary user-root window cannot rely on such a gate: SYSCALL
+     * initially retains the user RSP. Allocate three dedicated, supervisor
+     * emergency stacks in the pinned workspace and install private fail-stop
+     * gates. Do not modify the live IDT or invoke managed IRQ code here. */
+    static const unsigned emergency_vectors[]={8u,2u,18u};
+    for(unsigned i=0;i<3u;i++){
+        uint64_t top=(uintptr_t)(w+(CABI_PROBE_ANCHOR_PAGES+i+1u)*4096u);
+        if(!high(top) || (top&15u))goto done;
+        bytes_copy(tss+36u+8u*i,&top,8u);
+        gate_set(&table[emergency_vectors[i]],cabi_probe_emergency,cs);
+        table[emergency_vectors[i]].ist=(uint8_t)(i+1u);
+    }
+    /* The private TSS is exactly 104 bytes; disable user port access. */
+    tss[102]=104u;tss[103]=0u;
+    struct cosmos_entry_selectors sel;
+    if(!cosmos_prepare_entry((uint64_t *)(void *)g,512,gd.limit,tss,104,(uintptr_t)anchor,&sel))goto done;
+    /* Existing TSS descriptor is made available in the copy only. */
+    g[tr+5]&=(uint8_t)~2u;
+    static const unsigned noerror[]={0,1,3,4,5,6,7,16,19};
+    static const unsigned error[]={10,11,12,13,14,17,21};
+    for(unsigned i=0;i<sizeof(noerror)/sizeof(noerror[0]);i++)gate_set(&table[noerror[i]],cabi_probe_fault,cs);
+    for(unsigned i=0;i<sizeof(error)/sizeof(error[0]);i++)gate_set(&table[error[i]],cabi_probe_fault_error,cs);
+    /* A fixed fixture never invokes an INT gate. Remove all DPL3 gates. */
+    for(unsigned i=0;i<256;i++)table[i].attr&=(uint8_t)~0x60u;
+    cabi_x64_msr_plan plan;
+    result=26;
+    if(!cabi_x64_plan_msrs(cs,(uint16_t)(cs+8),sel.cs,sel.ss,(uintptr_t)cabi_probe_gate,efer,&plan))goto done;
+    const uint64_t star=read_msr(0xc0000081u),lstar=read_msr(0xc0000082u),fmask=read_msr(0xc0000084u);
+    bytes_copy(saved,frame,sizeof(*saved));saved->cs=sel.cs;saved->ss=sel.ss;
+    saved->flags=(saved->flags&CABI_X64_ARITH_FLAGS)|2u; /* bounded diagnostic: IF=0 */
+    anchor->cs=sel.cs;anchor->ss=sel.ss;
+    struct descriptor_ptr newg={sel.limit,(uintptr_t)g},newid={4095,(uintptr_t)table};
+    /* No provider invocation or scheduler call while the temporary root is active. */
+    write_msr(0xc0000081u,plan.star);write_msr(0xc0000082u,plan.lstar);write_msr(0xc0000084u,plan.fmask);write_msr(0xc0000080u,plan.efer);
+    __asm__ volatile("lgdt %0; ltr %3; lidt %1; mov %2,%%cr3"::"m"(newg),"m"(newid),"r"(workspace),"r"(sel.tr):"memory");
+    /* Invalidate the fixed user pages even if the old root used global
+     * entries at those virtual addresses. No user mapping is global. */
+    __asm__ volatile("invlpg (%0); invlpg (%1); invlpg (%2)"::"r"(CABI_PROBE_BASE),"r"(CABI_PROBE_STACK-8),"r"(CABI_PROBE_START):"memory");
+    result=cabi_probe_enter(anchor);
+    __asm__ volatile("mov %0,%%cr3; lidt %1; ltr %6; lgdt %2; mov %3,%%cr2; mov %4,%%ds; mov %5,%%es"::"r"(old),"m"(id),"m"(gd),"r"(cr2),"r"(ds),"r"(es),"r"(tr):"memory");
+    write_msr(0xc0000080u,efer);write_msr(0xc0000081u,star);write_msr(0xc0000082u,lstar);write_msr(0xc0000084u,fmask);
+    uint64_t actual;uint16_t actualtr,actualss;struct descriptor_ptr actualg,actualid;
+    __asm__ volatile("mov %%cr3,%0; str %1; mov %%ss,%2; sgdt %3; sidt %4; mov %%gs:32,%5":"=r"(actual),"=r"(actualtr),"=r"(actualss),"=m"(actualg),"=m"(actualid),"=r"(slot)::"memory");
+    if(actual!=old || actualtr!=tr || actualss!=ss || actualg.base!=gd.base || actualg.limit!=gd.limit ||
+       actualid.base!=id.base || actualid.limit!=id.limit || slot || read_msr(0xc0000080u)!=efer ||
+       read_msr(0xc0000081u)!=star || read_msr(0xc0000082u)!=lstar || read_msr(0xc0000084u)!=fmask ||
+       read_msr(0xc0000101u)!=(uintptr_t)block)fatal();
+    if(result==1){bytes_copy(frame,saved,sizeof(*frame));if(!cabi_probe_frame_valid(frame,phase,1))result=27;}
+done:
+    __asm__ volatile("push %0; popfq"::"r"(flags):"cc","memory");
+    /* Emit the snapshot only after restoring the interrupt state. It contains
+     * no user data, and gives an actionable reason if this CPU differs. */
+    if(result>=30u && result<=36u){
+        __cosmos_serial_write("[CABI PREFLIGHT] reason=0x");__cosmos_serial_write_hex_u64(result);
+        __cosmos_serial_write(" cpu=0x");__cosmos_serial_write_hex_u64(cpu);
+        __cosmos_serial_write(" cs=0x");__cosmos_serial_write_hex_u64(cs);
+        __cosmos_serial_write(" ss=0x");__cosmos_serial_write_hex_u64(ss);
+        __cosmos_serial_write(" tr=0x");__cosmos_serial_write_hex_u64(tr);
+        __cosmos_serial_write(" gd.limit=0x");__cosmos_serial_write_hex_u64(gd.limit);
+        __cosmos_serial_write(" id.limit=0x");__cosmos_serial_write_hex_u64(id.limit);
+        __cosmos_serial_write(" highStack=0x");__cosmos_serial_write_hex_u64((uint64_t)high(kernel_rsp));
+        __cosmos_serial_write("\n");
+    }
+    if(result>=37u && result<=42u){
+        __cosmos_serial_write("[CABI PAGING] reason=0x");__cosmos_serial_write_hex_u64(result);
+        __cosmos_serial_write(" kernel128=0x");__cosmos_serial_write_hex_u64(kernel_slot128);
+        __cosmos_serial_write(" kernel255=0x");__cosmos_serial_write_hex_u64(kernel_slot255);
+        __cosmos_serial_write(" user128=0x");__cosmos_serial_write_hex_u64(user_slot128);
+        __cosmos_serial_write(" user255=0x");__cosmos_serial_write_hex_u64(user_slot255);
+        __cosmos_serial_write("\n");
+    }
+    return result;
+}
+#endif

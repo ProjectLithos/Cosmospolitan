@@ -15,8 +15,8 @@ internal static class CabiImageCommands
         shell.Register("Tests", new ShellCommand
         {
             Name = "cabiimage",
-            Usage = "cabiimage [file.elf]",
-            Description = "Prepare, register and retire an inactive application image (does not execute)",
+            Usage = "cabiimage [--live | file.elf]",
+            Description = "Prepare an application image; --live runs only the fixed hardware diagnostic",
             MaxArgs = 1,
             Execute = static (context, args) => Run(context, args),
         });
@@ -29,11 +29,13 @@ internal static class CabiImageCommands
             Terminal.Error("Administrator access required.");
             return;
         }
-        string name = args.Count == 0 ? "cabi-image-fixture.elf" : context.ResolveNormalized(args[0]);
+        bool live = args.Count == 1 && args[0] == "--live";
+        string name = live ? "cabi-hardware-fixture.elf" :
+            args.Count == 0 ? "cabi-image-fixture.elf" : context.ResolveNormalized(args[0]);
         byte[] image;
-        if (args.Count == 0)
+        if (live || args.Count == 0)
         {
-            image = Fixture();
+            image = Fixture(live);
         }
         else
         {
@@ -67,19 +69,58 @@ internal static class CabiImageCommands
             out ulong entry, out ulong stack, out ulong startup, out ulong pages);
         if (status == 0)
         {
-            Terminal.Success("CABI image registered and retired (not executed).");
+            Terminal.Success(live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
+                "CABI image registered and retired (not executed).");
             Terminal.InfoLine("Entry", entry.ToString("X16"));
             Terminal.InfoLine("Stack top", stack.ToString("X16"));
             Terminal.InfoLine("Startup", startup.ToString("X16"));
             Terminal.InfoLine("Owned pages", pages.ToString());
         }
-        else { Terminal.Error("CABI image preparation failed: " + status); }
-        Log.WriteString("[CABI IMAGE] status=" + status + " pages=" + pages + "\n");
+        else
+        {
+            Terminal.Error("CABI image preparation failed: " + status);
+            if (live && status <= -2000 && status > -2300)
+            {
+                long native = -status - 2000;
+                long reason = native % 100;
+                string detail = reason switch
+                {
+                    2 => "User-mode exception in the fixed fixture",
+                    20 => "Invalid application register frame",
+                    21 => "Unsupported CPU or paging state",
+                    22 => "CPU-local GS state refused",
+                    23 => "Incompatible descriptor state (older native probe)",
+                    24 => "Fixture code or shadow page-table conflict (older native probe)",
+                    25 => "Private TSS or emergency stack setup refused",
+                    26 => "SYSCALL MSR plan refused",
+                    27 => "Unexpected captured register frame",
+                    30 => "Invalid stack or descriptor-table layout",
+                    31 => "Invalid kernel code or stack selector",
+                    32 => "Incompatible kernel code or data descriptor",
+                    33 => "No usable busy TSS on the current CPU",
+                    34 => "Invalid TSS base address",
+                    35 => "BSP TSS installation failed",
+                    36 => "Installed GDT could not be validated",
+                    37 => "Fixture executable page walk refused",
+                    38 => "Kernel page-table slot 128 is occupied",
+                    39 => "Kernel page-table slot 255 is occupied",
+                    40 => "Invalid application top-level page-table entry",
+                    41 => "Invalid shadow-root arguments",
+                    42 => "Fixture executable bytes do not match",
+                    _ => "Unexpected hardware probe result",
+                };
+                Terminal.InfoLine("Hardware phase", (native / 100).ToString());
+                Terminal.InfoLine("Reason", detail);
+                Log.WriteString("[CABI HARDWARE] phase=" + (native / 100) + " reason=" + reason + " " + detail + "\n");
+            }
+        }
+        Log.WriteString((live ? "[CABI HARDWARE]" : "[CABI IMAGE]") + " status=" + status + " pages=" + pages + "\n");
     }
 
     // A minimal ELF64 with RX code, RW data/BSS, an ABI note and NX stack.
-    // Never execute this diagnostic fixture; the actual bytes include UD2.
-    private static byte[] Fixture()
+    // The default fixture is never executed. The opt-in variant contains a
+    // bounded, integer-only sequence independently checked by native entry.
+    private static byte[] Fixture(bool live)
     {
         byte[] file = new byte[0x3000];
         file[0] = 0x7f; file[1] = 69; file[2] = 76; file[3] = 70;
@@ -93,16 +134,32 @@ internal static class CabiImageCommands
             U32(at, type); U32(at + 4, flags); U64(at + 8, offset); U64(at + 16, address);
             U64(at + 32, size); U64(at + 40, memory); U64(at + 48, alignment);
         }
-        U16(16, 2); U16(18, 62); U32(20, 1); U64(24, 0x400000); U64(32, 64);
+        ulong address = live ? 0x400000000000UL : 0x400000UL;
+        U16(16, 2); U16(18, 62); U32(20, 1); U64(24, address); U64(32, 64);
         U16(52, 64); U16(54, 56); U16(56, 4);
-        Ph(0, 1, 5, 0x1000, 0x400000, 2, 4096, 4096);
-        Ph(1, 1, 6, 0x2000, 0x402000, 3, 8192, 4096);
+        Ph(0, 1, 5, 0x1000, address, live ? 58UL : 2UL, 4096, 4096);
+        Ph(1, 1, 6, 0x2000, address + 0x2000, 3, 8192, 4096);
         Ph(2, 4, 4, 0x300, 0, 52, 52, 4);
         Ph(3, 0x6474e551, 6, 0, 0, 0, 0, 16);
         U32(0x300, 14); U32(0x304, 24); U32(0x308, 1);
         Encoding.UTF8.GetBytes("Cosmospolitan").AsSpan().CopyTo(file.AsSpan(0x30c));
         U32(0x31c, 24); U16(0x320, 1); U64(0x324, 1);
-        file[0x1000] = 0x0f; file[0x1001] = 0x0b;
+        if (live)
+        {
+            ReadOnlySpan<byte> program = new byte[]
+            {
+                0x49, 0x89, 0xfc, 0xb8, 0x01, 0x01, 0x00, 0x00, 0x48, 0x8d, 0x7c, 0x24,
+                0xf8, 0x0f, 0x05, 0x48, 0x85, 0xc0, 0x75, 0x24, 0x48, 0x83, 0x7c, 0x24,
+                0xf8, 0x00, 0x74, 0x1c, 0xb8, 0x01, 0x01, 0x00, 0x00, 0x4c, 0x89, 0xe7,
+                0x0f, 0x05, 0x48, 0x83, 0xf8, 0xf7, 0x75, 0x0c, 0xb8, 0x00, 0x01, 0x00,
+                0x00, 0xbf, 0x2a, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x0f, 0x0b,
+            };
+            program.CopyTo(file.AsSpan(0x1000));
+        }
+        else
+        {
+            file[0x1000] = 0x0f; file[0x1001] = 0x0b;
+        }
         file[0x2000] = 0x43; file[0x2001] = 0x41; file[0x2002] = 0x42;
         return file;
     }

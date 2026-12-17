@@ -4,9 +4,9 @@
 
 Cosmospolitan aims to let developers build operating systems using monolithic, microkernel, hybrid or custom kernel architectures, while retaining the managed-language development experience of Cosmos. Common application interfaces should work independently of the selected kernel architecture.
 
-**Development update: 0.2.5 — 16 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The current development priority is an application execution system, with **Shell as the first application to be separated from the kernel**. The original DevKernel shell remains the working development/recovery environment until the external shell is proven usable.
+**Development update: 0.2.10 — 17 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The current development priority is an application execution system, with **Shell as the first application to be separated from the kernel**. The original DevKernel shell remains the working development/recovery environment until the external shell is proven usable.
 
-> Experimental development project. Successful builds and specific diagnostic passes are not a guarantee of production readiness. The native ABI loader has passed host checks. The managed image-preparation adapter uses the existing physical-page account and page-table builder. The developer reported the 0.2.4 build correction worked. Release 0.2.5 adds initial register construction, inactive process registration and scheduler-owned retirement; its Windows build and guest diagnostic are not yet verified. Live application execution is not enabled.
+> Experimental development project. Successful builds and specific diagnostic passes are not a guarantee of production readiness. The native ABI loader has passed host checks. The managed image-preparation adapter uses the existing physical-page account and page-table builder. The developer reported the 0.2.4 build correction worked. Release 0.2.5 adds initial register construction, inactive process registration and scheduler-owned retirement. Release 0.2.6 adds the deferred x86-64 syscall handoff and a kernel-thread service adapter for inactive process images. Release 0.2.7 adds the command-spawn and wait packet contracts, reference dispatch for spawn/wait/PID, and an independently linked freestanding Shell prototype for x86-64 and ARM64. Release 0.2.8 adds an opt-in x86-64 hardware diagnostic that connects an exact fixed ELF fixture to the real SYSCALL instruction, deferred process services and resource retirement. The developer reported that the 0.2.8 guest diagnostic returned -2023 before entering Ring 3. Release 0.2.9 corrects BSP TSS preparation, supplies private emergency IST stacks and reports descriptor-specific failure reasons. The 0.2.9 guest screenshot confirms ordinary CABI image preparation and retirement (27 owned pages), and live preflight now reaches -2024 rather than -2023. Release 0.2.10 corrects the shadow-root assumption: ordinary kernel slots 128 and 255 must be vacant. Native regression checks pass; 0.2.10 guest transition remains unverified. General application execution remains disabled.
 
 ## What we have now
 
@@ -16,14 +16,14 @@ Cosmospolitan aims to let developers build operating systems using monolithic, m
 | Source architecture | Reorganised into shared `src/Common`, `src/x86-64` and `src/ARM64` components, with kernel-type separation in development. |
 | SMP | Native AP startup, detected CPU topology, per-CPU state, TSS/exception stacks, managed scheduling and GC coordination work, with specific diagnostic passes reported during development. General workload and hardware coverage remain incomplete. |
 | Memory management | Physical-frame ownership/reclamation, user mappings, virtual address-space roots, mapping/protection diagnostics, TLB coordination, demand paging, file-backed mappings, fault handling and saved user context are under development with passing guest diagnostics reported. General process isolation, lifetime and concurrency guarantees are not established solely by those tests. |
-| User-mode execution | Fixed Ring 3 transition, context and fault/resume diagnostic paths exist; unrestricted schedulable user processes are not yet supported. |
+| User-mode execution | Fixed Ring 3 transition, context and fault/resume diagnostic paths exist. 0.2.8 adds source for a fixed three-syscall ELF diagnostic; the initial guest attempt refused descriptor preflight (-2023); 0.2.9 passed the earlier descriptor check but refused paging preflight (-2024); 0.2.10 corrects the normal-root admission condition. General schedulable user processes are not yet supported. |
 | IPC | Architecture-neutral CIPC frame codec, mailbox and worker messaging infrastructure; production service isolation and authenticated kernel transport are unfinished. |
 | Storage | VFS and FAT infrastructure; protected boot/system partition and separately persistent Users data volume in the Windows/QEMU development profile. |
 | Console and shell | Working in-kernel DevKernel shell, command history, editing, virtual consoles, diagnostic commands and colour facilities. 0.1.67 introduced a colour/privileged disk-Lua command foundation; its guest behaviour has not been independently verified here. |
-| CABI | Common C/C# contracts, draft syscall identifiers, architecture-specific application trap stubs, reference syscall dispatcher, x64 entry/return foundation, static ELF validator/transactional loader and application startup record builder. Native host and cross-compilation checks have passed. A native/managed bridge connects the validator to process-owned pages. Release 0.2.5 adds inactive launch context ownership and retirement through the scheduler; the new guest path remains unverified. |
+| CABI | Common C/C# contracts, draft syscall identifiers, architecture-specific application trap stubs, reference syscall dispatcher, x64 entry/return foundation, static ELF validator/transactional loader and application startup record builder. Native host and cross-compilation checks have passed. A native/managed bridge connects the validator to process-owned pages. Release 0.2.5 adds inactive launch context ownership and retirement through the scheduler. Release 0.2.6 adds deferred syscall request/return state and inactive-image ABI query, PID and exit handling; 0.2.7 defines bounded command spawn/wait packets and adds reference dispatch and host-tested Shell logic. 0.2.8 connects the fixed hardware fixture to the existing process-ID and exit adapter after restoring the kernel root. Actual kernel-backed spawning/waiting and console I/O remain unfinished. |
 | Drivers and services | Inherited gen3 drivers, graphics, network, storage and other facilities; support varies by architecture and configuration. |
 
-The source repository baseline inspected for this update is commit `6bed6606f1893da854070e75d845fec43dcc8166` (0.2.4). The developer reported the corrected 0.2.4 build worked. The changes in 0.2.5 have not yet been built or booted on Windows. See the [release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-3.md) for the image preparation implementation. See [0.2.4 repair notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-4.md) for the Windows build correction and [0.2.5 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-5.md) for the new scheduler-owned context.
+The inspected GitHub baseline is commit `caf6a85c2ae92f2374bbffe87abe37f8f7773f0c` (0.2.5 context registration), and this incremental release is based on the available 0.2.9 source archive. The developer reported the corrected 0.2.4 build worked. The 0.2.8 guest reported descriptor preflight refusal -2023; no successful hardware syscall has yet been established. See the [release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-3.md) for the image preparation implementation. See [0.2.4 repair notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-4.md) for the Windows build correction and [0.2.5 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-5.md) for the new scheduler-owned context and [0.2.6 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-6.md) for deferred syscall handoff. See [0.2.7 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-7.md) for independent native Shell and process service contracts. See [0.2.8 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-8.md) for the hardware diagnostic. See [0.2.9 correction notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-9.md) for the descriptor/TSS repair. See [0.2.10 correction notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-10.md) for the shadow-root repair.
 
 ## What we are currently working on
 
@@ -34,17 +34,47 @@ The [CABI specification](Docs/ABI/CABI-1.0-Draft-1.md) defines a common applicat
 | Milestone | Status |
 | --- | --- |
 | Common ABI definitions and generated C/C# constants | Draft implemented; Cosmos.Kernel.Contracts compiled and packed on Windows in the 0.2.3 build |
-| x86-64 syscall entry, register handling and reference dispatcher | Native source and host checks implemented; not activated |
+| x86-64 syscall entry, register handling and reference dispatcher | Native source and host checks implemented; 0.2.8 adds opt-in fixed hardware test, not production activation |
 | ELF64 validation and segment preparation, startup argv/envp | Native reference implementation; host and linked x64/ARM64 fixture validation passed |
 | Native/managed loader bridge and inactive x64 process image | Implemented in source: final-permission segments, zeroed BSS, read-only startup, guarded NX stack, process-owned frame cleanup; native bridge host/cross-compile checks passed; 0.2.3 analyzer errors corrected in 0.2.4; successful build reported by developer |
-| Inactive scheduler-owned application contexts | 0.2.5: build initial register state, transfer image ownership to process registry and retire through scheduler; managed guest verification pending |
-| Live process loader, scheduler activation, safe IRQ/NMI and syscall activation | Outstanding; no application is yet runnable |
-| Process spawn/exit/wait, console I/O, memory, filesystem and IPC service integration | Pending live kernel bindings |
+| Deferred syscall handoff | 0.2.6: native request capture, one-shot claim/completion, stale-owner and generation rejection, cancellation and terminal exit; inactive-image service adapter only |
+| Inactive scheduler-owned application contexts | 0.2.5: build initial register state, transfer image ownership to process registry and retire through scheduler; 0.2.9 guest image registration/retirement passed |
+| Live process loader, scheduler activation, safe IRQ/NMI and syscall activation | Fixed fixture hardware route implemented in source; guest verification pending. General preemptible application activation outstanding |
+| Process spawn/exit/wait, console I/O, memory, filesystem and IPC service integration | Draft spawn/wait layouts and reference dispatch implemented; live kernel bindings pending |
 | Independent executable loaded from protected System storage | Pending guest demonstration |
 | C# application NativeAOT runtime and SDK | Pending |
-| Independent Shell executable | First migration target; pending |
+| Independent Shell executable | Freestanding bootstrap source, x64/ARM64 ELF link and reference-provider integration demonstrated; full C# shell migration and live execution pending |
 | Remaining disk-resident commands, dynamic help/man, command metadata | After independent Shell |
 | ARM64 live syscall and execution support | Pending architecture implementation and guest tests |
+
+### Fixed x86-64 hardware diagnostic (0.2.10)
+
+After a successful build and QEMU boot, use the administrator development shell:
+
+```text
+cabiimage
+cabiimage --live
+```
+
+The first command only prepares, registers and retires an inactive ELF image. The second explicitly opts into a **fixed, bounded hardware experiment**. It prepares the built-in ELF with process-owned pages, uses the scheduler-owned launch context, leases its physical frames, constructs a shadow CR3 and temporary descriptor/entry state, and attempts three Ring 3 SYSCALL captures. The expected operations are a process ID query to a writable stack buffer, rejection of a process ID query to read-only startup memory, and terminal exit with code 42. Each capture returns to the restored kernel root before deferred dispatch. Hardware accessed/dirty bits are normalized on the inactive owned tables before copying. No production entry is installed and no arbitrary file is executed. On a successful guest run, the shell reports `CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired.` and serial records `[CABI HARDWARE] status=0`. The result is not yet observed.
+
+This test temporarily disables interrupts, retains existing kernel GS, installs the existing BSP TSS when required, and uses three private emergency IST stacks and native fail-stop gates for NMI, double fault and machine check during the bounded hardware window. The normal IDT is restored unchanged; any newly installed BSP TSS is retained. It is not a general IRQ-safe, preemptible or multi-threaded execution environment. It refuses unsupported CPU state, conflicting page-table slots, invalid descriptors, or modified fixture code. A refusal is a diagnostic result, not a reason to weaken those checks. The detailed status mapping is in the release notes. A descriptor failure reports the specific reason and a serial snapshot of CPU, CS, SS, TR and table limits. Paging failures now report separate reasons for occupied kernel slots, invalid application top-level entries, a refused executable page walk, and a byte mismatch. The serial `[CABI PAGING]` snapshot records the four relevant top-level entries. The shadow-root merge requires both kernel slots to be vacant and never overwrites the live kernel root. A privileged transition bug could hang the guest; run the experiment only in the development VM and preserve valuable disk data. If it hangs, restart the VM and inspect the serial output. Ordinary `cabiimage [file.elf]` still does not execute a file.
+
+The next target is a guest-verified transition followed by real console stream and process services, System-drive executable resolution, scheduler-owned preemptible user threads and activation of the external Shell. The C# application runtime remains separate outstanding work.
+
+### Independent bootstrap Shell (0.2.7)
+
+`examples/Shell` is a real, separately compiled freestanding CABI application, not a proxy for a kernel command registry. The first prototype uses C because it does not require the unfinished C# NativeAOT application runtime. It has a coloured prompt, bounded quoted argument parsing, backspace editing, command history, shell-local exit, and a spawn/wait/close loop for external command names. Full terminal editing, Unicode display-width handling, session/cwd changes, command discovery, help/man and migration of the original C# shell remain outstanding. No system commands have been moved or installed yet.
+
+The draft ProcessSpawn packet contains a 40-byte header, parent stream handles and bounded packed UTF-8 arguments. The trusted provider must resolve the first argument only in `System:/Command`, validate and duplicate authorized handles, and publish a child atomically. ProcessWait returns a 16-byte terminal result. The new console-read feature bit describes a raw UTF-8 byte stream with no service-side echo. None of these new feature bits are advertised by the live kernel yet. The reference dispatcher accepts injected providers; the host integration tests use a simulated provider, not a live OS.
+
+Build the two standalone binaries with Clang/LLD:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\examples\Shell\build.ps1
+```
+
+Alternatively use `bash examples/Shell/build.sh`. Output is under `artifacts/shell`. This separate build is not part of `Update.bat build` yet. Neither binary is installed on the System drive or runnable in the current guest. The existing inactive loader deliberately rejects the Shell's unsatisfied required feature mask. Do not change that mask merely to allow it to load.
 
 The intended normal boot path is:
 
@@ -55,9 +85,11 @@ Kernel -> initialise services -> load System:/Command/Shell.elf
 
 Shell owns its prompt, command parsing, history and command discovery. A trusted loader resolves executable files on the System drive. Ordinary commands are independently compiled programs; a file that merely invokes a compiled-in command does not meet the goal. The application ABI provides coloured console output and access to operating system services. Test commands remain separately discoverable under `Command/Tests`; ordinary help omits them. Keep the current in-kernel shell as development/recovery tooling until the external Shell works; do not treat the fallback as completion.
 
+Deferred syscall work is intended to be serviced in normal kernel thread context, not directly from an interrupt-disabled entry stack. The current native state machine assumes serialized ownership and requires a scheduler-held lifetime reference and stable mapping lease for live use; neither is wired to hardware entry yet. No live capability flags are advertised.
+
 CABI must not expose privileged kernel pointers or managed object references. Executable validation, explicit handle rights, per-process memory, bounded buffer validation, safe trap entry and resource cleanup are essential. CABI is not yet frozen or a supported general-purpose runtime. In particular, normal Linux ELF files and standard .NET NativeAOT executables are not automatically compatible.
 
-The temporary administrator diagnostic `cabiimage` prepares an embedded ELF image on real kernel-managed pages, checks cross-page reads/writes and read-only/guard boundaries, builds the initial x86-64 register image, registers the inactive process and retires it via the scheduler without executing. `cabiimage /Users/example.elf` accepts an existing regular ELF file up to 8 MiB on the Users volume. The initial diagnostic profile allows up to 1,024 mapped pages, including a 16-page stack and one startup page; it accepts only argv[0] and zero inherited handles. These are development limits, not final ABI restrictions. The System partition is not mounted or changed by this diagnostic.
+The temporary administrator diagnostic `cabiimage` prepares an embedded ELF image on real kernel-managed pages, checks cross-page reads/writes and read-only/guard boundaries, builds the initial x86-64 register image, registers the inactive process, exercises synthetic deferred ABI-query, PID-query, invalid-output, unsupported-call and exit requests against its real memory, and retires it via the scheduler without executing. `cabiimage /Users/example.elf` accepts an existing regular ELF file up to 8 MiB on the Users volume. The initial diagnostic profile allows up to 1,024 mapped pages, including a 16-page stack and one startup page; it accepts only argv[0] and zero inherited handles. These are development limits, not final ABI restrictions. The System partition is not mounted or changed by this diagnostic.
 
 ## Kernel choices
 
@@ -99,6 +131,7 @@ src/
   ARM64/         ARM64-specific implementations
 examples/
   DevKernel/     Development kernel, current shell and diagnostics
+  Shell/         Independent native CABI bootstrap Shell
   CSharpKernel/  C# kernel example
   VisualBasicKernel/  Visual Basic kernel example
 tests/           Host and guest tests
@@ -110,7 +143,7 @@ Paths may continue to evolve. Local updater and build scripts are part of the de
 
 ## Testing and evidence
 
-Distinguish host tests, cross-compilation, guest build/link, boot, runtime diagnostic results and end-to-end application conformance. None alone proves the others. The ABI host test runner is `tests/Cosmos.Kernel.Contracts.AbiTests/run_native_tests.sh`; the linked freestanding fixture check is `run_linked_fixtures.sh` in the same directory. They require Bash and a C compiler, plus Clang/LLD for the linked fixtures. The managed contract checks are in `Cosmos.Kernel.Contracts.AbiTests.csproj`. The packaged native bridge is generated from canonical ABI sources by `src/Common/Kernel/Cosmos.Kernel.Contracts/Abi/generate_bootstrap_loader.py`; rerun it after changing those sources. The linked fixture test compiles that generated translation unit for both CPU targets. ABI feature flags must not be advertised as live kernel capabilities until the implementation is operational.
+Distinguish host tests, cross-compilation, guest build/link, boot, runtime diagnostic results and end-to-end application conformance. None alone proves the others. The ABI host test runner is `tests/Cosmos.Kernel.Contracts.AbiTests/run_native_tests.sh`; the linked freestanding fixture check is `run_linked_fixtures.sh` in the same directory. They require Bash and a C compiler, plus Clang/LLD for the linked fixtures. The managed contract checks are in `Cosmos.Kernel.Contracts.AbiTests.csproj`. The packaged native bridge is generated from canonical ABI sources by `src/Common/Kernel/Cosmos.Kernel.Contracts/Abi/generate_bootstrap_loader.py`; rerun it after changing those sources. The linked fixture test compiles that generated translation unit for both CPU targets and validates both independently linked Shell executables with the exact ELF validator. The native runner also exercises actual Shell logic against the reference dispatcher, with a simulated process/console provider. In 0.2.8 it assembles the fixed hardware fixture, verifies every byte of its RX page, and checks frame and shadow-root preflight without executing privileged instructions on the host. The new host test requires `objcopy` (or `OBJCOPY` set to a compatible tool). ABI feature flags must not be advertised as live kernel capabilities until the implementation is operational.
 
 ## Relationship to Cosmos gen3
 

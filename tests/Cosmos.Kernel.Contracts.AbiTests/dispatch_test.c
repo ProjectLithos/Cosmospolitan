@@ -18,7 +18,7 @@ static int64_t write_console(void *ctx, uint64_t h, const uint8_t *b, size_t n, 
 static int64_t exit_bad(void *ctx, int32_t code) { (void)ctx; assert(code == -1); return 0; }
 int main(void) {
     fixture f = {0};
-    cabi_provider p = { &f, {40,1,0,1,12,0,0x1000,0x2000}, pin, unpin, clock_read, write_console, exit_bad, NULL, NULL, NULL, NULL, NULL, NULL };
+    cabi_provider p = { &f, {40,1,0,1,12,0,0x1000,0x2000}, pin, unpin, clock_read, write_console, exit_bad, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
     uint64_t a[6] = {0x1000,40};
     assert(cabi_dispatch(&p,CABI_CALL_ABI_QUERY,a)==0 && f.pins==0);
     cabi_info info; memcpy(&info,f.memory,40); assert(info.size==40 && info.features==0 && info.user_end==0x2000);

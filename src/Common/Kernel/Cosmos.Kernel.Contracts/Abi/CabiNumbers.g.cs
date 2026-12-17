@@ -86,6 +86,7 @@ public static class CabiNumbers
     public const ulong FeatureIpc = 1UL << 6;
     public const ulong FeatureTls = 1UL << 7;
     public const ulong FeatureManagedRuntime = 1UL << 8;
+    public const ulong FeatureConsoleRead = 1UL << 9;
     public const uint ArchitectureX64 = 1;
     public const uint ArchitectureArm64 = 2;
 }
