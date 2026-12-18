@@ -2,7 +2,6 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.Runtime;
 
 namespace Internal.Runtime;
@@ -31,12 +30,3 @@ internal unsafe partial struct MethodTable
     }
 }
 
-[StructLayout(LayoutKind.Sequential)]
-internal unsafe struct ModuleInfoRow
-{
-    internal ReadyToRunSectionType SectionId;
-    internal int Flags;
-    internal nint Start;
-    internal nint End;
-    internal readonly int GetLength() => (int)(End - Start);
-};

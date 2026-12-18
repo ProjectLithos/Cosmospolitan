@@ -22,3 +22,4 @@ namespace System.Runtime
         InPageError = 15,
     }
 }
+

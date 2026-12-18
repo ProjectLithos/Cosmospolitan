@@ -38,33 +38,10 @@
     <Compile Remove="Runtime\ExceptionHandling\ExceptionHelper.X64.cs" />
   </ItemGroup>
 
-  <!-- The metadata readers, TypeHashingAlgorithms, and ExceptionIDs used to be
-       linked from here too, but upstream declares their types public with no
-       define to flip them. They are vendored under Runtime\Internal\ instead,
-       alongside ReadyToRunHeader.cs, MethodTable.Runtime.cs and
-       TypeManagerHandle.cs. Runtime\Internal\README.md records where each
-       file came from and which ones are a visibility-only diff rather than a
-       rewrite. -->
-  <ItemGroup>
-    <!-- Reader dependencies only. The compiler's metadata writer has no kernel callers. -->
-    <Compile Include="$(ToolCommonPath)Internal\NativeFormat\*.cs"
-             Exclude="$(ToolCommonPath)Internal\NativeFormat\NativeFormatWriter*.cs">
-      <Link>Runtime\Internal\NativeFormat\%(Filename).cs</Link>
-    </Compile>
-    <!-- MethodNameFormatter is maintained under Runtime/Internal/StackTraceMetadata. -->
-    <Compile Include="$(ToolCommonPath)Internal\Runtime\MetadataBlob.cs">
-      <Link>Runtime\Internal\Runtime\MetadataBlob.cs</Link>
-    </Compile>
-    <Compile Include="$(ToolCommonPath)Internal\Runtime\MethodTable.Constants.cs">
-      <Link>Runtime\Internal\Runtime\MethodTable.Constants.cs</Link>
-    </Compile>
-    <Compile Include="$(ToolCommonPath)Internal\Runtime\RuntimeConstants.cs">
-      <Link>Runtime\Internal\Runtime\RuntimeConstants.cs</Link>
-    </Compile>
-    <Compile Include="$(AotCommonPath)Internal\Runtime\MethodTable.cs">
-      <Link>Runtime\Internal\Runtime\MethodTable.cs</Link>
-    </Compile>
-  </ItemGroup>
+  <!-- The existing upstream metadata readers and real MethodTable, casting, module
+       and GC segment implementations are linked through the shared engine manifest.
+       Kernel-specific startup and page/scheduler services remain in this project. -->
+  <Import Project="../../Runtime/NativeAot/SharedNativeAotEngine.props" />
 
   <!-- Sources linked from the dotnet/runtime submodule above declare upstream
        public types with no XML docs. The submodule's root .editorconfig
@@ -152,3 +129,4 @@
   <!-- Multi-arch packaging support -->
   <Import Project="../../Directory.MultiArch.targets" />
 </Project>
+

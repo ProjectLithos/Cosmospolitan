@@ -79,3 +79,4 @@ namespace Internal.Runtime
         ObjectiveCMarshalGetUnhandledExceptionPropagationHandler = 11,
     }
 }
+

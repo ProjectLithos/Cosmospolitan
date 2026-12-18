@@ -27,7 +27,7 @@ public class Kernel : Sys.Kernel
         Serial.WriteString("[GarbageCollector] Starting tests...\n");
 
         TR.Start("GarbageCollector Tests",
-            expectedTests: 53 + RuntimeBuiltTypeTests.TestCount + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
+            expectedTests: 55 + RuntimeBuiltTypeTests.TestCount + FinalizerTests.TestCount + FinalizerThreadTests.TestCount);
 
         // First: Kernel.Start turned the finalizer thread on, CosmosEnableFinalizerThread being on
         // in this kernel. The cells below check the collector with the finalizers run inline, on
@@ -58,6 +58,8 @@ public class Kernel : Sys.Kernel
         TR.Run("GC_DependentHandleCleanup", TestGCDependentHandleCleanup);
         TR.Run("GC_DependentHandleNullValue", TestGCDependentHandleNullValue);
         TR.Run("GC_HandleStoreIntegrity", TestGCHandleStoreIntegrity);
+        TR.Run("GC_SharedHandleSegment", SharedHandleSegmentTests.Run);
+        TR.Run("GC_SharedHostBinding", SharedGcHostTests.Run);
         TR.Run("GC_HandleStore_ConcurrentSegmentGrowth", TestGCHandleStoreConcurrentSegmentGrowth);
         TR.Run("GC_PinnedHeapReuse", TestGCPinnedHeapReuse);
         TR.Run("GC_StackScanPaddingStress", TestGCStackScanPaddingStress);
@@ -1773,3 +1775,4 @@ internal struct TestPoint
     public int X;
     public int Y;
 }
+

@@ -2,7 +2,6 @@
 
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Cosmos.Kernel.Core.IO;
 
 namespace Cosmos.Kernel.Core.Memory.GarbageCollector;
 
@@ -15,10 +14,10 @@ internal unsafe struct GCHandleSegment
     /// Number of GCHandles a single segment can hold.
     /// </summary>
     /// <remarks>
-    /// This value is 170 as it is the result of (<see cref="PageAllocator.PageSize"/> - sizeof(<see cref="GCHandleSegment"/>)) / sizeof(<see cref="GCHandle"/>),
+    /// This value is 170 as it is the result of (the host page size - sizeof(<see cref="GCHandleSegment"/>)) / sizeof(<see cref="GCHandle"/>),
     /// or just (4096 - 16) / 24.
     /// </remarks>
-    public static int Capacity = ((int)PageAllocator.PageSize - sizeof(GCHandleSegment)) / sizeof(GCHandle);
+    public static int Capacity = ((int)NativeAotGcHost.PageSize - sizeof(GCHandleSegment)) / sizeof(GCHandle);
 
     /// <summary>
     /// Link to the next segment in the handle-store chain.
@@ -30,8 +29,8 @@ internal unsafe struct GCHandleSegment
     /// </summary>
     /// <remarks>
     /// The packed value uses the following layout:
-    /// Bits 0-15: head of the free list (index of the first free handle)
-    /// Bits 16-31: number of currently alive handles in the segment
+    /// Bits 0-15: number of currently alive handles in the segment
+    /// Bits 16-31: head of the free list (index of the first free handle)
     /// Bits 32-63: version tag used to avoid ABA problems.
     /// </remarks>
     private ulong _freeHead;
@@ -147,3 +146,4 @@ internal unsafe struct GCHandleSegment
         buffer[Capacity - 1].ExtraInfo = ushort.MaxValue; // End of free list
     }
 }
+

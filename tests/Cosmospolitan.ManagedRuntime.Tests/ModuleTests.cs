@@ -1,6 +1,7 @@
 // This code is licensed under the BSD 3-Clause license (see LICENSE for details).
 using System;
 using Cosmospolitan.Runtime.Shared;
+using Internal.Runtime;
 
 internal static unsafe class ModuleTests
 {
@@ -21,28 +22,28 @@ internal static unsafe class ModuleTests
         ranges[1] = new RuntimeImageRange((nuint)(image + 256), 256, RuntimeImageAccess.Read | RuntimeImageAccess.Execute);
         Require(RuntimeImageMap.TryCreate(ranges, 2, out RuntimeImageMap map), "valid mapped ranges");
         Require(!map.Contains((nuint)(image + 248), 16, RuntimeImageAccess.Read), "cross-range reads rejected");
-        RuntimeModuleHeader* header = (RuntimeModuleHeader*)image;
-        *header = new RuntimeModuleHeader
+        ReadyToRunHeader* header = (ReadyToRunHeader*)image;
+        *header = new ReadyToRunHeader
         {
             Signature = RuntimeModuleLayout.Signature,
             MajorVersion = RuntimeModuleLayout.MajorVersion,
             MinorVersion = RuntimeModuleLayout.MinorVersion,
-            SectionCount = 2,
+            NumberOfSections = 2,
             EntrySize = RuntimeModuleLayout.EntryBytes,
             EntryType = RuntimeModuleLayout.EntryType
         };
-        RuntimeModuleSectionRow* rows = (RuntimeModuleSectionRow*)(header + 1);
-        rows[0] = new RuntimeModuleSectionRow
+        ModuleInfoRow* rows = (ModuleInfoRow*)(header + 1);
+        rows[0] = new ModuleInfoRow
         {
-            SectionId = RuntimeModuleLayout.GCStaticRegion,
+            SectionId = ReadyToRunSectionType.GCStaticRegion,
             Flags = RuntimeModuleLayout.HasEndPointer,
-            Start = (nuint)(image + 128),
-            End = (nuint)(image + 144)
+            Start = (nint)(image + 128),
+            End = (nint)(image + 144)
         };
-        rows[1] = new RuntimeModuleSectionRow
+        rows[1] = new ModuleInfoRow
         {
-            SectionId = RuntimeModuleLayout.EagerCctor,
-            Start = (nuint)(image + 160)
+            SectionId = ReadyToRunSectionType.EagerCctor,
+            Start = (nint)(image + 160)
         };
         Require(RuntimeModuleLayout.TryValidate(in map, (nuint)header, out int count) && count == 2, "actual header and section row geometry");
         Require(RuntimeModuleLayout.TryFind(in map, (nuint)header, count, RuntimeModuleLayout.GCStaticRegion,
@@ -68,8 +69,8 @@ internal static unsafe class ModuleTests
         header->MajorVersion--;
         rows[1].SectionId = rows[0].SectionId;
         Require(!RuntimeModuleLayout.TryValidate(in map, (nuint)header, out _), "duplicate section");
-        rows[1].SectionId = RuntimeModuleLayout.EagerCctor;
-        rows[0].End = (nuint)(image + 257);
+        rows[1].SectionId = ReadyToRunSectionType.EagerCctor;
+        rows[0].End = (nint)(image + 257);
         Require(!RuntimeModuleLayout.TryValidate(in map, (nuint)header, out _), "cross-range section");
         ranges[1] = new RuntimeImageRange((nuint)(image + 256), 256,
             RuntimeImageAccess.Read | RuntimeImageAccess.Write | RuntimeImageAccess.Execute);

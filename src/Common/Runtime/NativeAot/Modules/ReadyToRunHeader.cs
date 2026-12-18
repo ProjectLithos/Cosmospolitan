@@ -17,7 +17,7 @@ namespace Internal.Runtime
         public const ushort CurrentMinorVersion = 0;
     }
 
-#pragma warning disable 0169
+#pragma warning disable 0169, CS0649 // Compiler/linker-populated data, including in the IL-only source-check project.
     internal struct ReadyToRunHeader
     {
         internal uint Signature;      // ReadyToRunHeaderConstants.Signature
@@ -32,7 +32,7 @@ namespace Internal.Runtime
 
         // Array of sections follows.
     };
-#pragma warning restore 0169
+#pragma warning restore 0169, CS0649
 
     //
     // ReadyToRunSectionType IDs are used by the runtime to look up specific global data sections
@@ -101,3 +101,4 @@ namespace Internal.Runtime
         HasEndPointer = 0x1,
     }
 }
+

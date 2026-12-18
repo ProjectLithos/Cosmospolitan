@@ -79,3 +79,4 @@ internal unsafe struct GCSegment
         }
     }
 }
+

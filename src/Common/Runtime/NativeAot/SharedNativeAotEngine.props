@@ -1,0 +1,67 @@
+<Project>
+  <!-- The real NativeAOT engine dependency set. Import only in a freestanding host that provides
+       NativeAotModuleHost, NativeAotGcHost and NativeAotExecutionHost bindings,
+       the host exception/GC/startup partials, and the original upstream runtime sources. -->
+  <ItemGroup>
+    <!-- Reader dependencies only. The compiler's metadata writer has no kernel callers. -->
+    <Compile Include="$(ToolCommonPath)Internal\NativeFormat\*.cs"
+             Exclude="$(ToolCommonPath)Internal\NativeFormat\NativeFormatWriter*.cs">
+      <Link>Runtime\Internal\NativeFormat\%(Filename).cs</Link>
+    </Compile>
+    <!-- The existing vendored reader and stack-trace formatter are linked below. -->
+    <Compile Include="$(ToolCommonPath)Internal\Runtime\MetadataBlob.cs">
+      <Link>Runtime\Internal\Runtime\MetadataBlob.cs</Link>
+    </Compile>
+    <Compile Include="$(ToolCommonPath)Internal\Runtime\MethodTable.Constants.cs">
+      <Link>Runtime\Internal\Runtime\MethodTable.Constants.cs</Link>
+    </Compile>
+    <Compile Include="$(ToolCommonPath)Internal\Runtime\RuntimeConstants.cs">
+      <Link>Runtime\Internal\Runtime\RuntimeConstants.cs</Link>
+    </Compile>
+    <Compile Include="$(AotCommonPath)Internal\Runtime\MethodTable.cs">
+      <Link>Runtime\Internal\Runtime\MethodTable.cs</Link>
+    </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)TypeSystem/MethodTable.Runtime.cs" Link="NativeAot/TypeSystem/MethodTable.Runtime.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)TypeSystem/Casting.cs" Link="NativeAot/TypeSystem/Casting.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)TypeSystem/TypeVariance.cs" Link="NativeAot/TypeSystem/TypeVariance.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)TypeSystem/ObjExtensions.cs" Link="NativeAot/TypeSystem/ObjExtensions.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Modules/ManagedModule.cs" Link="NativeAot/Modules/ManagedModule.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Modules/ModuleHelpers.cs" Link="NativeAot/Modules/ModuleHelpers.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GCObject.cs" Link="NativeAot/GC/GCObject.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GCHandle.cs" Link="NativeAot/GC/GCHandle.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GCHandleSegment.cs" Link="NativeAot/GC/GCHandleSegment.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GCSegmentManager.cs" Link="NativeAot/GC/GCSegmentManager.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.cs" Link="NativeAot/GC/GarbageCollector.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.Alloc.cs" Link="NativeAot/GC/GarbageCollector.Alloc.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.Sweep.cs" Link="NativeAot/GC/GarbageCollector.Sweep.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.PinnedHeap.cs" Link="NativeAot/GC/GarbageCollector.PinnedHeap.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.Frozen.cs" Link="NativeAot/GC/GarbageCollector.Frozen.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.GCHandler.cs" Link="NativeAot/GC/GarbageCollector.GCHandler.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GCHandleManager.cs" Link="NativeAot/GC/GCHandleManager.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.Roots.cs" Link="NativeAot/GC/GarbageCollector.Roots.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.Mark.cs" Link="NativeAot/GC/GarbageCollector.Mark.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.Tlab.cs" Link="NativeAot/GC/GarbageCollector.Tlab.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.Info.cs" Link="NativeAot/GC/GarbageCollector.Info.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.Finalizer.cs" Link="NativeAot/GC/GarbageCollector.Finalizer.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/ExceptionHelper.cs" Link="NativeAot/ExceptionHandling/ExceptionHelper.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/ExceptionTypes.cs" Link="NativeAot/ExceptionHandling/ExceptionTypes.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/ExceptionDispatchState.cs" Link="NativeAot/ExceptionHandling/ExceptionDispatchState.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/ExceptionHelper.X64.cs" Link="NativeAot/ExceptionHandling/ExceptionHelper.X64.cs" Condition="'$(CosmosArch)' == 'x64'" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/ExceptionHelper.ARM64.cs" Link="NativeAot/ExceptionHandling/ExceptionHelper.ARM64.cs" Condition="'$(CosmosArch)' == 'arm64'" />
+    <Compile Include="$(MSBuildThisFileDirectory)Exports/Boxing.cs" Link="NativeAot/Exports/Boxing.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Exports/Memory.cs" Link="NativeAot/Exports/Memory.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Exports/GC.cs" Link="NativeAot/Exports/GC.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Exports/StartupCodeHelpers.cs" Link="NativeAot/Exports/StartupCodeHelpers.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GarbageCollector.PreciseStack.cs" Link="NativeAot/GC/GarbageCollector.PreciseStack.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Metadata/NativeFormat/Metadata/MdBinaryReader.cs" Link="NativeAot/Metadata/NativeFormat/Metadata/MdBinaryReader.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Metadata/NativeFormat/Metadata/MdBinaryReaderGen.cs" Link="NativeAot/Metadata/NativeFormat/Metadata/MdBinaryReaderGen.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Metadata/NativeFormat/Metadata/MetadataTypeHashingAlgorithms.cs" Link="NativeAot/Metadata/NativeFormat/Metadata/MetadataTypeHashingAlgorithms.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Metadata/NativeFormat/Metadata/NativeFormatReaderCommonGen.cs" Link="NativeAot/Metadata/NativeFormat/Metadata/NativeFormatReaderCommonGen.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Metadata/NativeFormat/Metadata/NativeFormatReaderGen.cs" Link="NativeAot/Metadata/NativeFormat/Metadata/NativeFormatReaderGen.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Metadata/NativeFormat/Metadata/NativeMetadataReader.cs" Link="NativeAot/Metadata/NativeFormat/Metadata/NativeMetadataReader.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Metadata/NativeFormat/TypeHashingAlgorithms.cs" Link="NativeAot/Metadata/NativeFormat/TypeHashingAlgorithms.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Metadata/StackTraceMetadata/MethodNameFormatter.cs" Link="NativeAot/Metadata/StackTraceMetadata/MethodNameFormatter.cs" />
+  </ItemGroup>
+</Project>

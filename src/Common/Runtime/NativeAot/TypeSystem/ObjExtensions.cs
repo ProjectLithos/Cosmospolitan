@@ -16,3 +16,4 @@ internal static class ObjExtensions
         return *(MethodTable**)objAddr;
     }
 }
+

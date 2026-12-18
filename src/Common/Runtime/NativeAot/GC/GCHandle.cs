@@ -26,3 +26,4 @@ internal struct GCHandle
     /// </summary>
     public GCHandleType Type;
 }
+

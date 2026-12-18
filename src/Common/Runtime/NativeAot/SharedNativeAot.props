@@ -17,6 +17,15 @@
     <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/UnwindModels.cs" Link="NativeAot/ExceptionHandling/UnwindModels.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/CfiArch.X64.cs" Link="NativeAot/ExceptionHandling/CfiArch.X64.cs" Condition="'$(CosmosArch)' == 'x64'" />
     <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/CfiArch.ARM64.cs" Link="NativeAot/ExceptionHandling/CfiArch.ARM64.cs" Condition="'$(CosmosArch)' == 'arm64'" />
+    <Compile Include="$(MSBuildThisFileDirectory)Modules/ReadyToRunHeader.cs" Link="NativeAot/Modules/ReadyToRunHeader.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Modules/ModuleInfoRow.cs" Link="NativeAot/Modules/ModuleInfoRow.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Modules/TypeManagerHandle.cs" Link="NativeAot/Modules/TypeManagerHandle.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Modules/ExceptionIDs.cs" Link="NativeAot/Modules/ExceptionIDs.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Modules/ModuleMetadata.cs" Link="NativeAot/Modules/ModuleMetadata.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GCSegment.cs" Link="NativeAot/GC/GCSegment.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/GCHeapGeometry.cs" Link="NativeAot/GC/GCHeapGeometry.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GC/AllocContext.cs" Link="NativeAot/GC/AllocContext.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Diagnostics/NativeRuntimeEventTelemetry.cs" Link="NativeAot/Diagnostics/NativeRuntimeEventTelemetry.cs" />
   </ItemGroup>
   <Target Name="ValidateSharedNativeAotArchitecture" BeforeTargets="CoreCompile">
     <Error Condition="'$(CosmosArch)' != 'x64' and '$(CosmosArch)' != 'arm64'"

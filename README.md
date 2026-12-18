@@ -4,7 +4,7 @@
 
 Cosmospolitan aims to let developers build operating systems using monolithic, microkernel, hybrid or custom kernel architectures, while retaining the managed-language development experience of Cosmos. Common application interfaces should work independently of the selected kernel architecture.
 
-**Development update: 0.2.41 — 18 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The original ten CABI demonstration milestones are complete. The current priority is **one shared Shell implementation with replaceable execution bindings**, beginning with extraction of the existing monolithic Shell. The existing independent ELF is a verified bootstrap and remains available during migration.
+**Development update: 0.2.46 — 18 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The original ten CABI demonstration milestones are complete. The current priority is **one shared NativeAOT runtime and one shared Shell implementation with replaceable execution bindings**, not a second application collector. The existing independent ELF is a verified bootstrap and remains available during migration.
 
 > Experimental development project. Successful builds and specific diagnostic passes are not a guarantee of production readiness. The native ABI loader has passed host checks. The managed image-preparation adapter uses the existing physical-page account and page-table builder. The developer reported the 0.2.4 build correction worked. Release 0.2.5 adds initial register construction, inactive process registration and scheduler-owned retirement. Release 0.2.6 adds the deferred x86-64 syscall handoff and a kernel-thread service adapter for inactive process images. Release 0.2.7 adds the command-spawn and wait packet contracts, reference dispatch for spawn/wait/PID, and an independently linked freestanding Shell prototype for x86-64 and ARM64. Release 0.2.8 adds an opt-in x86-64 hardware diagnostic that connects an exact fixed ELF fixture to the real SYSCALL instruction, deferred process services and resource retirement. The developer reported that the 0.2.8 guest diagnostic returned -2023 before entering Ring 3. Release 0.2.9 corrects BSP TSS preparation, supplies private emergency IST stacks and reports descriptor-specific failure reasons. The 0.2.9 guest screenshot confirms ordinary CABI image preparation and retirement (27 owned pages), and live preflight now reaches -2024 rather than -2023. Release 0.2.10 corrects the shadow-root assumption: ordinary kernel slots 128 and 255 must be vacant. The 0.2.10 developer screenshot confirms three hardware SYSCALL captures, exit 42, image retirement and return to the original shell. Release 0.2.11 added a second fixed ELF fixture for console style, text output and invalid output-pointer rejection; the developer reported that it worked. Release 0.2.12 adds a third fixed fixture for real keyboard input, console dimensions, bad input-buffer rejection and echo. The developer reported that the 0.2.12 input test worked. Release 0.2.13 changes PS/2 interrupt routing to retain working IRQs instead of dropping the entire controller to periodic polling, and adds first-hardware-callback evidence in the serial log. The developer reports 0.2.13 worked and supplied the dual-channel IRQ routing log (lines 1 and 12); the new callback markers were not supplied. Release 0.2.14 moves the main loop to a normal scheduler thread when keyboard session routing is active, and adds a one-shot waiter inspection command. The developer reported that 0.2.14 worked. Release 0.2.15 adds a process-local handle namespace and a fixed parent/child execution diagnostic using real kernel-owned ELF images and the verified hardware syscall path. The developer reported that 0.2.15 worked. Release 0.2.16 moves the same trusted child execution onto a separate queued BSP scheduler worker and adds admission and completion events. The developer reported that 0.2.16 worked. Release 0.2.17 adds a private protected FAT command reader and an explicit administrator-only fixture installer, followed by a disk-backed hardware diagnostic. The developer reported that 0.2.17 worked. Release 0.2.18 connects the admitted asynchronous child worker to that private command reader, with per-parent provider scope and whole-file admission checks. The 0.2.18 Windows build failed with RS0016 because the new public diagnostic method was not registered in the local PublicAPI inventory; source integrity passed. Release 0.2.19 corrects that omission using an append-only helper before the updater captures its integrity baseline. No runtime source changes are made. General application execution remains disabled.
 
@@ -382,3 +382,107 @@ Run the explicit retirement command after installing this overlay (see
 [0.2.41 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-41.md)); the updater
 only overlays files. The command verifies and backs up each listed file before
 deletion. Then build/test both metadata variants. No new ELF installation is needed.
+
+
+## 0.2.42 — Real TypeManager, metadata, module startup and GC segment reuse
+
+This large extraction is based on the developer's committed 0.2.41 baseline
+(`eab1c435be75477d44da25020fc561be7732afe3`). The real ReadyToRunHeader,
+ModuleInfoRow and TypeManager definitions are now common source, removing the
+duplicate header/row structures from the bounded metadata reader. The original
+NativeAOT MethodTable partial, casting, generic variance and native-format
+metadata readers and formatter are shared by the engine manifest; the kernel
+still links the same upstream .NET MethodTable and compiler constants.
+
+The actual module registration exports and initializer implementation use a
+kernel host binding for linker sections, heap allocation, pinned GC statics,
+frozen registration, logging and exception handling. The existing single-image
+kernel policy and startup order remain unchanged. The GC's actual segment,
+brick-table, object header, handle slots and segment manager are extracted;
+kernel pages and handle-store synchronization remain the current services.
+The two runtime manifests distinguish source that can be checked as ordinary
+host IL from a live NativeAOT engine that requires genuine host bindings.
+
+See [0.2.42 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-42.md) for
+build, verification and marker cleanup. This update does not supply a complete
+application SDK or allow general managed ELF execution yet.
+
+
+## 0.2.43 — Preserve analyzer configuration after runtime relocation
+
+The developer's 0.2.42 Windows build reported 432 errors in Kernel.Core:
+296 IDE0011, 63 IDE0060, 72 nullable diagnostics and one CA2201.
+The original relocated NativeAOT metadata/TypeManager mirror sources were
+already treated as generated code by the kernel's root EditorConfig rules.
+The managed module initialization allocation-exception path had its own
+CA2201 exception in the original Runtime/.editorconfig.
+
+Both file-specific policies are now carried with the relocated sources
+in NativeAot/.editorconfig. All new shared runtime algorithms and all other
+repository source retain the existing warnings-as-errors policy.
+No runtime implementation, SDK, source membership or generated reader bytes
+change in this correction. See [0.2.43 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-43.md).
+
+## 0.2.44 — Extract the actual garbage collector
+
+After the developer confirmed the 0.2.43 analyzer repair worked, this release
+extracts the existing mark-and-sweep collector itself into
+`src/Common/Runtime/NativeAot/GC/`. The canonical source now includes the live
+allocation policy, free lists, marking, sweeping, pinned and frozen heaps,
+handle stores, TLAB policy, finalizer registry and queue, interior-root
+resolution and common heap metrics. It uses the existing NativeAOT object
+layout and compiler metadata rather than the retired experimental app GC.
+
+The kernel remains the owner of physical pages, IRQ masking and restoration,
+SMP collector ownership and world-stop scopes, page classification, thread
+enumeration, saved-register capture, stack unwinding and finalizer-thread
+coordination. The new kernel adapter binds the existing services; it does not
+add another collector or change the GC's single-generation/non-moving policy.
+Seven old standalone implementation files become empty relocation markers;
+five kernel partials retain the actual platform bindings. Run the optional
+exact-marker retirement helper only after a successful Windows build.
+
+The engine still needs a freestanding application host, per-executable module
+and root metadata, native thread context integration, CABI OS services and
+real application link/guest testing. The ordinary host IL tests deliberately
+do not compile the live collector against a substitute managed heap. See
+[0.2.44 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-44.md) for checks.
+
+## 0.2.45 — GC host spinlock compile correction
+
+The 0.2.44 Windows Packages.slnx build reported CS0104 in NativeAotGcHost.cs:
+the unqualified SpinLock type was ambiguous with System.Threading.SpinLock.
+Source integrity passed and the compiler reported zero warnings and one error.
+The adapter now explicitly declares the existing Scheduler.SpinLock, matching
+the kernel's original collector and handle store declarations. This preserves
+IRQ-safe acquisition, scope lifetime and unlock/interrupt restore ordering.
+No collection policy or runtime source membership changes. The next Windows
+build is required to confirm the complete compiler and analyzer result.
+See [0.2.45 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-45.md).
+
+## 0.2.46 — Shared exception dispatcher and NativeAOT exports
+
+The developer confirmed that 0.2.45 built. This update source-links the
+original two-pass exception dispatcher, exception state and clause types,
+both architecture-specific register projections, precise GC frame walk,
+object/array allocation exports, boxing/unboxing, GC statistics and
+allocation/reference helpers from the shared NativeAOT tree. The original
+bounded runtime event ring is linked into both the real engine and the IL-only
+regression harness. The actual compiler-visible namespaces, exported symbols
+and signatures are preserved; no second .NET runtime is introduced.
+
+The native funclet imports and live register capture, scheduler-owned exception
+state, fail-fast behaviour, explicit-root reporting stubs and other
+kernel-only compatibility entry points remain in their original kernel
+partials. The new NativeAotExecutionHost adapter delegates to the same
+bootstrap allocator, memory operations, diagnostics and RAM capacity. An
+application host must provide its own equivalent services and implement
+missing native transition and root-registration obligations instead of
+assuming that kernel stubs are a general managed application runtime.
+
+Seven old files become exact relocation markers, with a dedicated backup and
+retirement utility. The engine source manifest selects the x64 or ARM64
+exception projection, never both. The existing narrow analyzer rules for CLR
+exception construction and native exported signatures accompany the files.
+See [0.2.46 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-46.md) for the
+Windows verification steps and new tests.

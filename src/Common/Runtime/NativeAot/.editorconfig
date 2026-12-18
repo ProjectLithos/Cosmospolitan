@@ -5,3 +5,66 @@ dotnet_diagnostic.IDE0130.severity = none
 # Existing fdlibm exemption follows the real source to its new location.
 [Math.cs]
 generated_code = true
+
+
+# 0.2.42 relocated these exact dotnet/runtime mirrors from the kernel's
+# Runtime/Internal tree, where the repository root .editorconfig already
+# marked them as generated_code. Preserve that existing treatment after
+# relocation, including the original nullable context for legacy source.
+# New runtime algorithms and app-host bindings are deliberately NOT exempt.
+[Metadata/NativeFormat/Metadata/MdBinaryReader.cs]
+generated_code = true
+
+[Metadata/NativeFormat/Metadata/MdBinaryReaderGen.cs]
+generated_code = true
+
+[Metadata/NativeFormat/Metadata/MetadataTypeHashingAlgorithms.cs]
+generated_code = true
+
+[Metadata/NativeFormat/Metadata/NativeFormatReaderCommonGen.cs]
+generated_code = true
+
+[Metadata/NativeFormat/Metadata/NativeFormatReaderGen.cs]
+generated_code = true
+
+[Metadata/NativeFormat/Metadata/NativeMetadataReader.cs]
+generated_code = true
+
+[Metadata/NativeFormat/TypeHashingAlgorithms.cs]
+generated_code = true
+
+[Metadata/StackTraceMetadata/MethodNameFormatter.cs]
+generated_code = true
+
+# Other compiler-mirrored declarations from that same Runtime/Internal tree.
+[Modules/ReadyToRunHeader.cs]
+generated_code = true
+
+[Modules/ModuleInfoRow.cs]
+generated_code = true
+
+[Modules/TypeManagerHandle.cs]
+generated_code = true
+
+[Modules/ExceptionIDs.cs]
+generated_code = true
+
+[TypeSystem/MethodTable.Runtime.cs]
+generated_code = true
+
+# Carry forward the existing kernel Runtime/.editorconfig ManagedModule rule:
+# this is the CLR allocation failure path, not application error handling.
+[Modules/ManagedModule.cs]
+dotnet_diagnostic.CA2201.severity = none
+
+# Preserve the pre-existing Runtime/.editorconfig rules on the exact files
+# moved in 0.2.46. All other code remains subject to the normal analyzer policy.
+[ExceptionHandling/ExceptionHelper.cs]
+dotnet_diagnostic.CA2201.severity = none
+
+[Exports/GC.cs]
+dotnet_diagnostic.IDE0060.severity = none
+
+[Exports/StartupCodeHelpers.cs]
+dotnet_diagnostic.CA2201.severity = none
+dotnet_diagnostic.IDE0060.severity = none

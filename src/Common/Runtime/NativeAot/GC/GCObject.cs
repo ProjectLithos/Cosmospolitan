@@ -86,3 +86,4 @@ internal unsafe struct GCObject
         return mt->RawBaseSize;
     }
 }
+

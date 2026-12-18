@@ -40,7 +40,7 @@
 //
 // Summary:
 //   121 runtime exports implemented in src/Common/Kernel/Cosmos.Kernel.Core/Runtime/ (2 of them in the native Runtime.s)
-//   107 tests written in this file, covering 96 distinct endpoints (79%)
+//   107 original tests written in this file, covering 96 distinct endpoints (79%)
 //    25 implemented endpoints are intentionally NOT directly tested (notes below)
 //    65 endpoints expected by the dotnet NativeAOT CoreLib are NOT implemented
 //
@@ -291,7 +291,9 @@ public unsafe class Kernel : Sys.Kernel
         Serial.WriteString("[Runtime] BeforeRun() reached!\n");
         Serial.WriteString("[Runtime] Starting tests...\n");
 
-        TR.Start("Runtime Tests", expectedTests: 107);
+        TR.Start("Runtime Tests", expectedTests: 108);
+
+        TR.Run("SharedNativeAot_ExceptionAllocationAndGc", SharedExecutionTests.Run);
 
         // ==================== Memory Allocation Stubs ====================
         // -- memmove --
@@ -1671,3 +1673,4 @@ public unsafe class Kernel : Sys.Kernel
         Assert.Equal(1, result, "DebugDebugger_IsNativeDebuggerAttached stub returns 1");
     }
 }
+

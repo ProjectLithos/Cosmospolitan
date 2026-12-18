@@ -28,6 +28,9 @@ internal static unsafe class Program
         Layout();
         CollectorTests.Run();
         ModuleTests.Run();
+        TypeManagerReuseTests.Run();
+        GCGeometryReuseTests.Run();
+        NativeRuntimeTelemetryTests.Run();
         UnwindReuseTests.Run();
         NativeAotReuseTests.Run();
         Console.WriteLine("Shared NativeAOT runtime tests passed.");
