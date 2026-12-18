@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Scheduler;
+using Cosmospolitan.Runtime.Shared;
 using Internal.Runtime;
 
 namespace Cosmos.Kernel.Core.Memory.GarbageCollector;
@@ -473,11 +474,7 @@ internal static unsafe partial class GarbageCollector
         GCObject* result = AllocObjectCore(size, flags);
         if (result != null)
         {
-            result->MethodTable = pMT;
-            if (pMT->HasComponentSize)
-            {
-                result->Length = length;
-            }
+            RuntimeObjectLayout.InitializeHeader(result, (nuint)pMT, pMT->HasComponentSize, length);
 
             RegisterNewObject(result, flags);
         }

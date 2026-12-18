@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <Import Project="../../src/Common/Runtime/ManagedRuntime/CommonRuntime.props" />
+  <ItemGroup>
+    <Compile Include="../../src/Common/Runtime/ManagedRuntime/BootstrapObjectArena.cs" Link="Runtime/BootstrapObjectArena.cs" />
+    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeLifecycle.cs" Link="Runtime/RuntimeLifecycle.cs" />
+    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeHandleTable.cs" Link="Runtime/RuntimeHandleTable.cs" />
+    <Compile Include="../../src/Common/Runtime/ManagedRuntime/ApplicationObjectHeap.cs" Link="Runtime/ApplicationObjectHeap.cs" />
+  </ItemGroup>
+</Project>

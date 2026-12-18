@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Scheduler;
+using Cosmospolitan.Runtime.Shared;
 using Internal.Runtime;
 
 namespace Cosmos.Kernel.Core.Memory.GarbageCollector;
@@ -457,71 +458,21 @@ internal static unsafe partial class GarbageCollector
     /// <param name="mt">The object's MethodTable (must have <c>ContainsGCPointers</c> set).</param>
     private static void EnumerateReferences(GCObject* obj, MethodTable* mt)
     {
-        nint numSeries = ((nint*)mt)[-1];
-        if (numSeries == 0)
+        KernelReferenceVisitor visitor = default;
+        // Match the old traversal: fixed series compute size; repeated series read length.
+        nint seriesCount = ((nint*)mt)[-1];
+        RuntimeReferenceWalker.VisitTrusted(obj, (nuint)mt, seriesCount > 0 ? obj->ComputeSize() : 0,
+            seriesCount < 0 ? obj->Length : 0, ref visitor);
+    }
+
+    // This binding retains the kernel's existing heap membership test and mark-stack policy.
+    private struct KernelReferenceVisitor : IRuntimeReferenceVisitor
+    {
+        public readonly void Visit(nint reference)
         {
-            return;
-        }
-
-        var cur = (GCDescSeries*)((nint*)mt - 1) - 1;
-
-        if (numSeries > 0)
-        {
-            uint objectSize = obj->ComputeSize();
-            GCDescSeries* last = cur - numSeries + 1;
-
-            do
+            if (reference != 0 && IsInGCHeap(reference))
             {
-                nint size = cur->SeriesSize + (nint)objectSize;
-                nint offset = cur->StartOffset;
-                var ptr = (nint*)((nint)obj + offset);
-
-                for (nint i = 0; i < size / IntPtr.Size; i++)
-                {
-                    nint refValue = ptr[i];
-                    if (refValue != 0 && IsInGCHeap(refValue))
-                    {
-                        MarkAndPush((GCObject*)refValue);
-                    }
-                }
-
-                cur--;
-            } while (cur >= last);
-        }
-        else
-        {
-            nint offset = ((nint*)mt)[-2];
-            var valSeries = (ValSerieItem*)((nint*)mt - 2) - 1;
-
-            // Start at the offset
-            var ptr = (nint*)((nint)obj + offset);
-
-            // Retrieve the length of the array
-            int length = obj->Length;
-
-            // Repeat the loop for each element in the array
-            for (int item = 0; item < length; item++)
-            {
-                for (int i = 0; i > numSeries; i--)
-                {
-                    // i is negative, so this is going backwards
-                    ValSerieItem* valSerieItem = valSeries + i;
-
-                    // Read valSerieItem->Nptrs pointers
-                    for (int j = 0; j < valSerieItem->Nptrs; j++)
-                    {
-                        nint refValue = *ptr;
-                        if (refValue != 0 && IsInGCHeap(refValue))
-                        {
-                            MarkAndPush((GCObject*)refValue);
-                        }
-
-                        ptr++;
-                    }
-
-                    // Skip valSerieItem->Skip bytes
-                    ptr = (nint*)((nint)ptr + valSerieItem->Skip);
-                }
+                MarkAndPush((GCObject*)reference);
             }
         }
     }

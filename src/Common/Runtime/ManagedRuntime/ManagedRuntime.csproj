@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsPackable>false</IsPackable>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <Import Project="CommonRuntime.props" />
+  <ItemGroup>
+    <Compile Include="BootstrapObjectArena.cs" />
+    <Compile Include="RuntimeLifecycle.cs" />
+    <Compile Include="RuntimeHandleTable.cs" />
+    <Compile Include="ApplicationObjectHeap.cs" />
+  </ItemGroup>
+  <!-- IL-only foundation. It cannot be published as a standalone host executable. -->
+  <Target Name="RejectRuntimeHostPublish" BeforeTargets="PrepareForPublish;Publish">
+    <Error Text="This is a CABI runtime source foundation. A compatible NativeAOT runtime engine is required." />
+  </Target>
+</Project>

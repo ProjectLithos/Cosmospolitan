@@ -21,6 +21,9 @@
     <CosmosTrackPublicApi>true</CosmosTrackPublicApi>
   </PropertyGroup>
 
+  <!-- Shared managed runtime algorithms: no new assembly or privileged dependency. -->
+  <Import Project="../../Runtime/ManagedRuntime/CommonRuntime.props" />
+
   <!-- Architecture-specific source files (defines are set by Cosmos.ArchitecturePicker.props) -->
   <ItemGroup Condition="'$(CosmosArch)' != 'arm64'">
     <Compile Remove="Scheduler\ThreadContext.ARM64.cs" />
@@ -79,9 +82,7 @@
       <_VendoredConfigLine Include="[$([System.String]::Copy('%(_VendoredCompile.FullPath)').Replace('\', '/'))]%0adotnet_diagnostic.RS0016.severity = none%0adotnet_diagnostic.RS0017.severity = none%0adotnet_diagnostic.CS1591.severity = none" />
     </ItemGroup>
     <WriteLinesToFile File="$(_VendoredGlobalConfigFile)"
-                      Lines="@(_VendoredConfigLine)"
-                      Overwrite="true"
-                      WriteOnlyWhenDifferent="true" />
+                      Lines="@(_VendoredConfigLine)" Overwrite="true" />
     <ItemGroup>
       <EditorConfigFiles Include="$(_VendoredGlobalConfigFile)" />
       <FileWrites Include="$(_VendoredGlobalConfigFile)" />
@@ -112,8 +113,7 @@
     <InternalsVisibleTo Include="Cosmos.Kernel.System" />
     <!-- Arch HALs feed timer ticks and IRQ plumbing into Core, read what the
          firmware handed over (BootFirmware, the device tree, AcpiMcfg,
-         EfiRtc) and the HHDM offset from it, and mark their EagerCtor with
-         Core's EagerStaticClassConstructionAttribute. -->
+         EfiRtc) and mark their EagerCtor with Core's EagerStaticClassConstructionAttribute. -->
     <InternalsVisibleTo Include="Cosmos.Kernel.HAL.X64" />
     <InternalsVisibleTo Include="Cosmos.Kernel.HAL.ARM64" />
     <!-- White-box scheduler suite reads Stride bookkeeping and drives the

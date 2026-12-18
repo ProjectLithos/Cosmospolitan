@@ -2,6 +2,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Cosmospolitan.Runtime.Shared;
 using Internal.Runtime;
 
 namespace Cosmos.Kernel.Core.Memory.GarbageCollector;
@@ -34,7 +35,7 @@ internal unsafe struct GCObject
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly MethodTable* GetMethodTable()
     {
-        return (MethodTable*)((nint)MethodTable & ~(nint)1);
+        return (MethodTable*)RuntimeObjectLayout.CleanMethodTable((nuint)MethodTable);
     }
 
     /// <summary>
@@ -46,7 +47,7 @@ internal unsafe struct GCObject
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
-            return ((nint)MethodTable & 1) != 0;
+            return RuntimeObjectLayout.IsMarked((nuint)MethodTable);
         }
     }
 
@@ -58,7 +59,7 @@ internal unsafe struct GCObject
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Mark()
     {
-        MethodTable = (MethodTable*)((nint)MethodTable | 1);
+        MethodTable = (MethodTable*)RuntimeObjectLayout.Mark((nuint)MethodTable);
     }
 
     /// <summary>

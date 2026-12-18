@@ -6,6 +6,7 @@ using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory;
 using Cosmos.Kernel.Core.Memory.GarbageCollector;
 using Internal.Runtime;
+using Cosmospolitan.Runtime.Shared;
 
 namespace Cosmos.Kernel.Core.Runtime;
 
@@ -23,7 +24,7 @@ internal static unsafe class Memory
     internal static unsafe void RhAllocateNewArray(MethodTable* pArrayEEType, uint numElements, GC_ALLOC_FLAGS flags,
         out void* pResult)
     {
-        uint size = pArrayEEType->BaseSize + numElements * pArrayEEType->ComponentSize;
+        uint size = GetArraySize(pArrayEEType, numElements);
 
         GCObject* result = AllocObject(size, pArrayEEType, (int)numElements, flags);
 
@@ -38,40 +39,21 @@ internal static unsafe class Memory
             return null;
         }
 
-        uint size = pMT->BaseSize + (uint)length * pMT->ComponentSize;
+        uint size = GetArraySize(pMT, (uint)length);
 
         GCObject* result = AllocObject(size, pMT, length);
-
         return result;
     }
 
     [RuntimeExport("RhpNewPtrArrayFast")]
     internal static unsafe void* RhpNewPtrArrayFast(MethodTable* pMT, int length)
     {
-        if (length < 0)
-        {
-            return null;
-        }
-
-        uint size = pMT->BaseSize + (uint)length * pMT->ComponentSize;
-
-        GCObject* result = AllocObject(size, pMT, length);
-
-        return result;
+        return RhpNewArray(pMT, length);
     }
     [RuntimeExport("RhpNewArrayFast")]
     internal static unsafe void* RhpNewArrayFast(MethodTable* pMT, int length)
     {
-        if (length < 0)
-        {
-            return null;
-        }
-
-        uint size = pMT->BaseSize + (uint)length * pMT->ComponentSize;
-
-        GCObject* result = AllocObject(size, pMT, length);
-
-        return result;
+        return RhpNewArray(pMT, length);
     }
 
     [RuntimeExport("RhNewVariableSizeObject")]
@@ -83,7 +65,7 @@ internal static unsafe class Memory
     [RuntimeExport("RhAllocateNewObject")]
     internal static unsafe void RhAllocateNewObject(MethodTable* pEEType, GC_ALLOC_FLAGS flags, void* pResult)
     {
-        GCObject* result = AllocObject(pEEType->RawBaseSize, pEEType, 0, flags);
+        GCObject* result = AllocObject(GetFixedSize(pEEType), pEEType, 0, flags);
 
         *(void**)pResult = result;
         // as some point we should set flags   
@@ -101,7 +83,7 @@ internal static unsafe class Memory
     {
         // Use RawBaseSize instead of BaseSize because BaseSize only works for canonical/array types
         // For generic type definitions, BaseSize contains parameter count, not the actual size
-        GCObject* result = AllocObject(pMT->RawBaseSize, pMT, 0);
+        GCObject* result = AllocObject(GetFixedSize(pMT), pMT, 0);
         return (byte*)result;
     }
 
@@ -180,6 +162,34 @@ internal static unsafe class Memory
         return GarbageCollector.AllocateHandler(primary, (GCHandleType)6, (nint)secondary);
     }
 
+    // Share checked NativeAOT object sizing with the application runtime.
+    // Invalid or oversized requests must not wrap into a small allocation.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetArraySize(MethodTable* methodTable, uint count)
+    {
+        if (!RuntimeObjectLayout.TrySize(methodTable->BaseSize, methodTable->ComponentSize, count, true, out uint size))
+        {
+            // This is the runtime allocation implementation, not application code.
+#pragma warning disable CA2201 // Oversized object allocation must report OutOfMemoryException.
+            throw new OutOfMemoryException();
+#pragma warning restore CA2201
+        }
+        return size;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint GetFixedSize(MethodTable* methodTable)
+    {
+        if (!RuntimeObjectLayout.TrySize(methodTable->RawBaseSize, 0, 0, false, out uint size))
+        {
+            // This is the runtime allocation implementation, not application code.
+#pragma warning disable CA2201 // Oversized object allocation must report OutOfMemoryException.
+            throw new OutOfMemoryException();
+#pragma warning restore CA2201
+        }
+        return size;
+    }
+
     /// <summary>
     /// Allocates an object and stores its header: the MethodTable, and the Length of an array or
     /// a string. With the GC enabled both are stored before interrupts can fire again (see
@@ -200,13 +210,13 @@ internal static unsafe class Memory
         else
         {
             GCObject* result = (GCObject*)MemoryOp.Alloc(size);
-            MemoryOp.MemSet((byte*)result, 0, (int)size);
-            result->MethodTable = pMT;
-            if (pMT->HasComponentSize)
+            if (result == null)
             {
-                result->Length = length;
+                // No managed exception allocation here: this is the pre-GC allocation path.
+                return null;
             }
-
+            MemoryOp.MemSet((byte*)result, 0, (int)size);
+            RuntimeObjectLayout.InitializeHeader(result, (nuint)pMT, pMT->HasComponentSize, length);
             return result;
         }
     }

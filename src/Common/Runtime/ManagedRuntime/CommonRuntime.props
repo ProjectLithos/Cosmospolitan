@@ -1,0 +1,7 @@
+<Project>
+  <!-- Import into each managed runtime host, not as a dependency on the kernel assembly. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)RuntimeObjectLayout.cs" Link="CommonRuntime/RuntimeObjectLayout.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)RuntimeReferenceWalker.cs" Link="CommonRuntime/RuntimeReferenceWalker.cs" />
+  </ItemGroup>
+</Project>
