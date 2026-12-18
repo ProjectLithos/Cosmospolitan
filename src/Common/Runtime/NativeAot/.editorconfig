@@ -1,0 +1,7 @@
+# Preserve compiler-recognised and legacy namespace identities after physical extraction.
+[*.cs]
+dotnet_diagnostic.IDE0130.severity = none
+
+# Existing fdlibm exemption follows the real source to its new location.
+[Math.cs]
+generated_code = true

@@ -5,8 +5,6 @@
 // Decodes the GCInfo slot table (registers, then tracked stack slots, then untracked stack slots)
 // eagerly into a caller-provided buffer. See issue #346.
 
-using Cosmos.Kernel.Core.IO;
-
 namespace Cosmos.Kernel.Core.Memory.GarbageCollector.GcInfo;
 
 /// <summary>Decoded GCInfo slot table for a single method. Backs onto caller-supplied storage.</summary>
@@ -35,6 +33,13 @@ internal unsafe struct GcSlotTable
     /// </summary>
     public void DecodeSlotTable(ref GcInfoBitStreamReader reader, GcSlotDesc* buffer, uint capacity)
     {
+        DecodeSlotTable(ref reader, buffer, capacity, null);
+    }
+
+    /// <summary>Decode with an optional host-owned diagnostic callback for capacity overflow.</summary>
+    public void DecodeSlotTable(ref GcInfoBitStreamReader reader, GcSlotDesc* buffer, uint capacity,
+        delegate*<uint, uint, void> reportOverflow)
+    {
         _slots = buffer;
         _capacity = capacity;
         _overflowed = false;
@@ -60,11 +65,10 @@ internal unsafe struct GcSlotTable
         if (_numSlots > _capacity)
         {
             _overflowed = true;
-            Serial.WriteString("[GcInfo] slot table overflow: 0x");
-            Serial.WriteHex(_numSlots);
-            Serial.WriteString(" slots > buffer 0x");
-            Serial.WriteHex(_capacity);
-            Serial.WriteString("\n");
+            if (reportOverflow != null)
+            {
+                reportOverflow(_numSlots, _capacity);
+            }
         }
 
         // --- Registers ---

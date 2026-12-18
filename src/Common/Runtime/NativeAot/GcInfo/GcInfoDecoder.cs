@@ -28,6 +28,7 @@ internal unsafe struct GcInfoDecoder
     private GcInfoBitStreamReader _reader;
     private readonly uint _instructionOffset;
     private readonly uint _version;
+    private readonly delegate*<uint, uint, void> _reportOverflow;
 
     private GcInfoHeaderFlags _headerFlags;
     private uint _codeLength;
@@ -38,10 +39,17 @@ internal unsafe struct GcInfoDecoder
     private uint _sizeOfStackOutgoingAndScratchArea;
 
     public GcInfoDecoder(byte* gcInfo, uint version, GcInfoDecoderFlags flags, uint instructionOffset)
+        : this(gcInfo, version, flags, instructionOffset, null)
+    {
+    }
+
+    public GcInfoDecoder(byte* gcInfo, uint version, GcInfoDecoderFlags flags, uint instructionOffset,
+        delegate*<uint, uint, void> reportOverflow)
     {
         _reader = new GcInfoBitStreamReader(gcInfo);
         _instructionOffset = instructionOffset;
         _version = version;
+        _reportOverflow = reportOverflow;
         _headerFlags = 0;
         _codeLength = 0;
         _stackBaseRegister = NO_STACK_BASE_REGISTER;
@@ -307,7 +315,7 @@ internal unsafe struct GcInfoDecoder
         }
         GcSlotDesc* buf = stackalloc GcSlotDesc[MaxSlots];
         GcSlotTable table = default;
-        table.DecodeSlotTable(ref _reader, buf, MaxSlots);
+        table.DecodeSlotTable(ref _reader, buf, MaxSlots, _reportOverflow);
         return table.NumSlots;
     }
 
@@ -374,7 +382,7 @@ internal unsafe struct GcInfoDecoder
         }
 
         // --- Slot table ---
-        slotDecoder.DecodeSlotTable(ref _reader, slotsBuf, MaxSlots);
+        slotDecoder.DecodeSlotTable(ref _reader, slotsBuf, MaxSlots, _reportOverflow);
         if (slotDecoder.Overflowed)
         {
             return false;

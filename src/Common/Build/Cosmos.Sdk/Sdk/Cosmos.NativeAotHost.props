@@ -1,0 +1,10 @@
+<Project>
+  <!-- Determine host runtime identifier (where the build runs) -->
+  <PropertyGroup>
+    <HostRuntimeOs Condition="$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Windows)))">win</HostRuntimeOs>
+    <HostRuntimeOs Condition="$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Linux)))">linux</HostRuntimeOs>
+    <HostRuntimeOs Condition="$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::OSX)))">osx</HostRuntimeOs>
+    <HostRuntimeArch>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant())</HostRuntimeArch>
+    <HostRuntimeIdentifier Condition="'$(HostRuntimeIdentifier)' == '' and '$(HostRuntimeOs)' != ''">$(HostRuntimeOs)-$(HostRuntimeArch)</HostRuntimeIdentifier>
+  </PropertyGroup>
+</Project>

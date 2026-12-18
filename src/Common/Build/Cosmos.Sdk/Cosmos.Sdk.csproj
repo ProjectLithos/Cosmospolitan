@@ -9,6 +9,8 @@
   <ItemGroup>
     <!-- Sdk.targets has no version tokens; ship as-is. -->
     <Content Include="Sdk\Sdk.targets" PackagePath="Sdk\" />
+    <Content Include="Sdk\Cosmos.NativeAotHost.props" PackagePath="Sdk\" />
+    <Content Include="Sdk\Cosmos.NativeAotPacks.targets" PackagePath="Sdk\" />
   </ItemGroup>
 
   <!--

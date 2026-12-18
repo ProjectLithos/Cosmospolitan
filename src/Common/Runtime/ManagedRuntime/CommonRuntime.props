@@ -6,4 +6,5 @@
     <Compile Include="$(MSBuildThisFileDirectory)RuntimeImageMap.cs" Link="CommonRuntime/RuntimeImageMap.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)RuntimeModuleLayout.cs" Link="CommonRuntime/RuntimeModuleLayout.cs" />
   </ItemGroup>
+  <Import Project="../NativeAot/SharedNativeAot.props" />
 </Project>

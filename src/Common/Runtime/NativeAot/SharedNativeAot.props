@@ -1,0 +1,25 @@
+<Project>
+  <!-- The actual runtime code previously compiled into Kernel.Core, now source-linked.
+       Keep the compiler-visible names and assembly ABI unchanged. The host chooses architecture. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)CompilerContracts.cs" Link="NativeAot/CompilerContracts.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Math.cs" Link="NativeAot/Math.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GcInfo/GcInfoBitStreamReader.cs" Link="NativeAot/GcInfo/GcInfoBitStreamReader.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GcInfo/GcInfoDecoder.cs" Link="NativeAot/GcInfo/GcInfoDecoder.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GcInfo/GcInfoTypes.cs" Link="NativeAot/GcInfo/GcInfoTypes.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)GcInfo/GcSlotTable.cs" Link="NativeAot/GcInfo/GcSlotTable.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/RegisterContext.X64.cs"
+             Link="NativeAot/ExceptionHandling/RegisterContext.X64.cs" Condition="'$(CosmosArch)' == 'x64'" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/RegisterContext.ARM64.cs"
+             Link="NativeAot/ExceptionHandling/RegisterContext.ARM64.cs" Condition="'$(CosmosArch)' == 'arm64'" />
+    <Compile Include="$(MSBuildThisFileDirectory)GcInfo/MethodGcInfoLookup.cs" Link="NativeAot/GcInfo/MethodGcInfoLookup.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/DwarfCfiParser.cs" Link="NativeAot/ExceptionHandling/DwarfCfiParser.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/UnwindModels.cs" Link="NativeAot/ExceptionHandling/UnwindModels.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/CfiArch.X64.cs" Link="NativeAot/ExceptionHandling/CfiArch.X64.cs" Condition="'$(CosmosArch)' == 'x64'" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionHandling/CfiArch.ARM64.cs" Link="NativeAot/ExceptionHandling/CfiArch.ARM64.cs" Condition="'$(CosmosArch)' == 'arm64'" />
+  </ItemGroup>
+  <Target Name="ValidateSharedNativeAotArchitecture" BeforeTargets="CoreCompile">
+    <Error Condition="'$(CosmosArch)' != 'x64' and '$(CosmosArch)' != 'arm64'"
+           Text="Shared NativeAOT sources require CosmosArch=x64 or arm64." />
+  </Target>
+</Project>

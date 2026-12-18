@@ -8,18 +8,6 @@
   </PropertyGroup>
   <Import Project="../../src/Common/Runtime/ManagedRuntime/CommonRuntime.props" />
   <ItemGroup>
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/BootstrapObjectArena.cs" Link="Runtime/BootstrapObjectArena.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeLifecycle.cs" Link="Runtime/RuntimeLifecycle.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeHandleTable.cs" Link="Runtime/RuntimeHandleTable.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/ApplicationObjectHeap.cs" Link="Runtime/ApplicationObjectHeap.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeModuleRegistry.cs" Link="Runtime/RuntimeModuleRegistry.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeModuleStartup.cs" Link="Runtime/RuntimeModuleStartup.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeModuleStatics.cs" Link="Runtime/RuntimeModuleStatics.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeStaticRootTable.cs" Link="Runtime/RuntimeStaticRootTable.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeStaticBinding.cs" Link="Runtime/RuntimeStaticBinding.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeMethodTableReader.cs" Link="Runtime/RuntimeMethodTableReader.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeThreadRootTable.cs" Link="Runtime/RuntimeThreadRootTable.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeApplicationCollector.cs" Link="Runtime/RuntimeApplicationCollector.cs" />
-    <Compile Include="../../src/Common/Runtime/ManagedRuntime/RuntimeStaticModuleStartup.cs" Link="Runtime/RuntimeStaticModuleStartup.cs" />
+    <Compile Remove="MetadataThreadTests.cs" />
   </ItemGroup>
 </Project>

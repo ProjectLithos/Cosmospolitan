@@ -2,6 +2,7 @@
 
 using System.Runtime.CompilerServices;
 using Cosmos.Kernel.Core.Bridge;
+using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory.GarbageCollector.GcInfo;
 using Cosmos.Kernel.Core.Runtime.ExceptionHandling;
 using Cosmos.Kernel.Core.Runtime.GcInfo;
@@ -137,7 +138,7 @@ internal static unsafe partial class GarbageCollector
         // UnixNativeCodeManager::EnumGcRefs; this is the scan path that targets issue #227.
         CodeManagerFlags flags = (mi.IsFunclet && mi.IsFilter) ? CodeManagerFlags.NoReportUntracked : CodeManagerFlags.None;
 
-        GcInfoDecoder decoder = new(mi.GcInfo, GcInfoEncoding.GCINFO_VERSION, GcInfoDecoderFlags.DECODE_GC_LIFETIMES, mi.CodeOffset);
+        GcInfoDecoder decoder = new(mi.GcInfo, GcInfoEncoding.GCINFO_VERSION, GcInfoDecoderFlags.DECODE_GC_LIFETIMES, mi.CodeOffset, &ReportGcSlotTableOverflow);
         bool fit = decoder.EnumerateLiveSlots(rd, reportScratchSlots: false, flags, &PreciseRootTrampoline, null);
         if (!fit)
         {
@@ -147,6 +148,16 @@ internal static unsafe partial class GarbageCollector
         }
 
         return FrameResult.Continue;
+    }
+
+    // The decoder contains no kernel I/O. Preserve the existing serial diagnostic in this host.
+    private static void ReportGcSlotTableOverflow(uint slots, uint capacity)
+    {
+        Serial.WriteString("[GcInfo] slot table overflow: 0x");
+        Serial.WriteHex(slots);
+        Serial.WriteString(" slots > buffer 0x");
+        Serial.WriteHex(capacity);
+        Serial.WriteString("\n");
     }
 
     /// <summary>

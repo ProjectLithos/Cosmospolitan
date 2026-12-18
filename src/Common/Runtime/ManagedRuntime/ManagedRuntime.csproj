@@ -8,21 +8,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <Import Project="CommonRuntime.props" />
-  <ItemGroup>
-    <Compile Include="BootstrapObjectArena.cs" />
-    <Compile Include="RuntimeLifecycle.cs" />
-    <Compile Include="RuntimeHandleTable.cs" />
-    <Compile Include="ApplicationObjectHeap.cs" />
-    <Compile Include="RuntimeModuleRegistry.cs" />
-    <Compile Include="RuntimeModuleStartup.cs" />
-    <Compile Include="RuntimeModuleStatics.cs" />
-    <Compile Include="RuntimeStaticRootTable.cs" />
-    <Compile Include="RuntimeStaticBinding.cs" />
-    <Compile Include="RuntimeMethodTableReader.cs" />
-    <Compile Include="RuntimeThreadRootTable.cs" />
-    <Compile Include="RuntimeApplicationCollector.cs" />
-    <Compile Include="RuntimeStaticModuleStartup.cs" />
-  </ItemGroup>
   <!-- IL-only foundation. It cannot be published as a standalone host executable. -->
   <Target Name="RejectRuntimeHostPublish" BeforeTargets="PrepareForPublish;Publish">
     <Error Text="This is a CABI runtime source foundation. A compatible NativeAOT runtime engine is required." />
