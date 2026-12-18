@@ -113,6 +113,10 @@ internal unsafe struct RuntimeHandleTable
         return true;
     }
 
+    internal readonly bool OverlapsStorage(nuint address, nuint bytes) =>
+        _slots != null && RuntimeAddressRange.Overlaps(address, bytes, (nuint)_slots,
+            (nuint)_capacity * (nuint)sizeof(RuntimeHandleSlot));
+
     // For stop-the-world traversal only; the caller has excluded mutation.
     internal readonly RuntimeHandleSlot* GetSlot(int index) =>
         index >= 0 && index < _capacity ? _slots + index : null;

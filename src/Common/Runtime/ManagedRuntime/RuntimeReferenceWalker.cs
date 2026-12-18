@@ -125,7 +125,11 @@ internal static unsafe class RuntimeReferenceWalker
         }
 
         long start = mt[-2];
-        if (start < 8 || start > objectSize || (start & 7) != 0)
+        // A zero-length value-type array has no element storage. Its descriptor still
+        // records the first reference offset of a hypothetical element, which may exceed
+        // the empty object's size if the element has leading non-reference fields.
+        if (start < 8 || start > RuntimeObjectLayout.MaximumBytes ||
+            (length != 0 && start > objectSize) || (start & 7) != 0)
         {
             return false;
         }

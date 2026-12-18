@@ -4,6 +4,7 @@ using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory;
 using Cosmos.Kernel.Core.Memory.GarbageCollector;
 using Cosmos.Kernel.Core.Runtime.ExceptionHandling;
+using Cosmospolitan.Runtime.Shared;
 using Internal.Runtime;
 
 namespace Cosmos.Kernel.Core.Runtime;
@@ -181,15 +182,14 @@ internal static unsafe partial class ManagedModule
             Serial.WriteString("[ManagedModule] - Running Initializer at address ");
             Serial.WriteHex((uint)(nint)pCurrent);
             Serial.WriteString("\n");
-            var initializer = MethodTable.SupportsRelativePointers ? (delegate*<void>)ReadRelPtr32(pCurrent) : *(delegate*<void>*)pCurrent;
+            var initializer = MethodTable.SupportsRelativePointers ? (delegate*<void>)RuntimeModuleLayout.ReadRelative32Trusted(pCurrent) : *(delegate*<void>*)pCurrent;
             initializer();
             Serial.WriteString("[ManagedModule] - Completed Initializer at address ");
             Serial.WriteHex((uint)(nint)pCurrent);
             Serial.WriteString("\n");
         }
 
-        static void* ReadRelPtr32(void* address)
-            => (byte*)address + *(int*)address;
+
     }
 
 
@@ -211,8 +211,8 @@ internal static unsafe partial class ManagedModule
             block += MethodTable.SupportsRelativePointers ? sizeof(int) : sizeof(nint))
         {
 
-            IntPtr* pBlock = MethodTable.SupportsRelativePointers ? (IntPtr*)ReadRelPtr32(block) : *(IntPtr**)block;
-            nint blockAddr = MethodTable.SupportsRelativePointers ? (nint)ReadRelPtr32(pBlock) : *pBlock;
+            IntPtr* pBlock = MethodTable.SupportsRelativePointers ? (IntPtr*)RuntimeModuleLayout.ReadRelative32Trusted(block) : *(IntPtr**)block;
+            nint blockAddr = MethodTable.SupportsRelativePointers ? (nint)RuntimeModuleLayout.ReadRelative32Trusted(pBlock) : *pBlock;
 
             if ((blockAddr & GCStaticRegionConstants.Uninitialized) == GCStaticRegionConstants.Uninitialized)
             {
@@ -228,7 +228,7 @@ internal static unsafe partial class ManagedModule
 
                 if ((blockAddr & GCStaticRegionConstants.HasPreInitializedData) == GCStaticRegionConstants.HasPreInitializedData)
                 {
-                    void* pPreInitDataAddr = MethodTable.SupportsRelativePointers ? ReadRelPtr32((int*)pBlock + 1) : (void*)*(pBlock + 1);
+                    void* pPreInitDataAddr = MethodTable.SupportsRelativePointers ? RuntimeModuleLayout.ReadRelative32Trusted((int*)pBlock + 1) : (void*)*(pBlock + 1);
 
                     nuint rawSize = pMT->BaseSize - (nuint)(2 * sizeof(IntPtr));
                     if (pMT->HasComponentSize)
@@ -251,10 +251,6 @@ internal static unsafe partial class ManagedModule
         }
 
         return spine;
-
-
-        static void* ReadRelPtr32(void* address)
-            => (byte*)address + *(int*)address;
     }
 }
 

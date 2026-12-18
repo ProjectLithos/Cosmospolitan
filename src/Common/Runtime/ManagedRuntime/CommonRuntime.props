@@ -3,5 +3,7 @@
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)RuntimeObjectLayout.cs" Link="CommonRuntime/RuntimeObjectLayout.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)RuntimeReferenceWalker.cs" Link="CommonRuntime/RuntimeReferenceWalker.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)RuntimeImageMap.cs" Link="CommonRuntime/RuntimeImageMap.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)RuntimeModuleLayout.cs" Link="CommonRuntime/RuntimeModuleLayout.cs" />
   </ItemGroup>
 </Project>

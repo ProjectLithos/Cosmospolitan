@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Runtime.InteropServices;
+using Cosmospolitan.Runtime.Shared;
 
 namespace Internal.Runtime
 {
@@ -46,25 +47,7 @@ namespace Internal.Runtime
 
         public IntPtr GetModuleSection(ReadyToRunSectionType sectionId, out int length)
         {
-            ModuleInfoRow* moduleInfoRows, pCurrent;
-            IntPtr pResult = IntPtr.Zero;
-            length = 0;
-
-            moduleInfoRows = (ModuleInfoRow*)(Header + 1);
-
-            for (int i = 0; i < Header->NumberOfSections; i++)
-            {
-                pCurrent = moduleInfoRows + i;
-
-                if (sectionId == pCurrent->SectionId)
-                {
-                    length = pCurrent->GetLength();
-                    pResult = pCurrent->Start;
-                    break;
-                }
-            }
-
-            return pResult;
+            return RuntimeModuleLayout.FindSectionTrusted(Header, Header->NumberOfSections, (int)sectionId, out length);
         }
 
         public void* GetClassLibFunction(ClassLibFunctionId functionId)

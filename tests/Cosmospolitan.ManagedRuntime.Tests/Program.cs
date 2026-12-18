@@ -109,6 +109,8 @@ internal static unsafe class Program
         Arena();
         Lifecycle();
         CollectorTests.Run();
+        ModuleTests.Run();
+        MetadataThreadTests.Run();
         Console.WriteLine("Managed runtime foundation tests passed.");
         return 0;
     }

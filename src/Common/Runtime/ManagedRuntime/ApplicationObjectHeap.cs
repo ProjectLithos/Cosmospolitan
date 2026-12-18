@@ -239,6 +239,26 @@ internal unsafe struct ApplicationObjectHeap
         return true;
     }
 
+    internal readonly bool OverlapsStorage(nuint address, nuint bytes) =>
+        _arena != null && (RuntimeAddressRange.Overlaps(address, bytes, (nuint)_arena, _bytes) ||
+            RuntimeAddressRange.Overlaps(address, bytes, (nuint)_records, (nuint)_capacity * (nuint)sizeof(RuntimeHeapRecord)));
+
+    /// <summary>
+    /// Abort allocation of an object that has never been published, rooted or exposed.
+    /// Used only by the exclusive static-base preparation transaction. Not a general free API.
+    /// </summary>
+    internal bool TryAbandonUnpublished(nint address)
+    {
+        RuntimeHeapRecord* record = Find(_arena, _records, _capacity, address);
+        if (record == null || record->Scanned || IsMarked(record))
+        {
+            return false;
+        }
+        Clear(_arena + record->Offset, record->BlockBytes);
+        *record = default;
+        return true;
+    }
+
     internal readonly RuntimeHeapStatistics GetStatistics()
     {
         int live = 0;
