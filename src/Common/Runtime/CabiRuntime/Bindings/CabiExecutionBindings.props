@@ -1,0 +1,9 @@
+<Project>
+  <!-- Import alongside the real CommonRuntime/SharedNativeAotEngine manifests.
+       Never import into Kernel.Core; it has its own identically named binding.
+       The collector still needs its root/synchronization/exception bindings. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)NativeAotExecutionHost.cs" Link="CabiRuntime/NativeAotExecutionHost.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)NativeAotGcPageBinding.cs" Link="CabiRuntime/NativeAotGcPageBinding.cs" />
+  </ItemGroup>
+</Project>

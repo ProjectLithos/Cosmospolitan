@@ -3,6 +3,7 @@
         <Project Path="examples\CSharpKernel\CSharpKernel.csproj" />
         <Project Path="examples\DevKernel\DevKernel.csproj" />
         <Project Path="examples\VisualBasicKernel\VisualBasicKernel.vbproj" />
+        <Project Path="examples/ManagedApplication/ManagedApplication.csproj" />
     </Folder>
     <Folder Name="/src/">
         <Project Path="src/Common/Runtime/Cosmos.BCL/Cosmos.BCL.csproj" />

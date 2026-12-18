@@ -1,0 +1,46 @@
+<Project>
+  <!-- Opt-in application pipeline: reuse existing ILC, pack resolver and patcher.
+       Never import the kernel SDK, kernel linker, boot ISO or kernel plug set. -->
+  <PropertyGroup>
+    <CabiBuildMode Condition="'$(CabiBuildMode)' == ''">IL</CabiBuildMode>
+    <_CabiNativeBuild Condition="'$(CabiBuildMode)' == 'Object' or '$(CabiBuildMode)' == 'Elf'">true</_CabiNativeBuild>
+    <_CabiRepo>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '../../..'))</_CabiRepo>
+    <_CabiNativeDir>$(_CabiRepo)Runtime/CabiRuntime/Native/</_CabiNativeDir>
+    <_CabiAbiDir>$(_CabiRepo)Kernel/Cosmos.Kernel.Contracts/Abi/Native/</_CabiAbiDir>
+    <CabiClang Condition="'$(CabiClang)' == ''">clang</CabiClang>
+    <CabiLinker Condition="'$(CabiLinker)' == ''">ld.lld</CabiLinker>
+    <CabiNm Condition="'$(CabiNm)' == ''">llvm-nm</CabiNm>
+    <CabiImageBase Condition="'$(CabiImageBase)' == ''">0x400000000000</CabiImageBase>
+    <RuntimeIdentifier Condition="'$(_CabiNativeBuild)' == 'true' and '$(RuntimeIdentifier)' == ''">linux-$(CosmosArch)</RuntimeIdentifier>
+    <SelfContained Condition="'$(_CabiNativeBuild)' == 'true'">false</SelfContained>
+    <StackTraceSupport Condition="'$(StackTraceSupport)' == ''">false</StackTraceSupport>
+    <IlcDisableReflection Condition="'$(IlcDisableReflection)' == ''">true</IlcDisableReflection>
+    <EnablePatching Condition="'$(_CabiNativeBuild)' == 'true'">true</EnablePatching>
+    <CabiRuntimeAssemblyName Condition="'$(CabiRuntimeAssemblyName)' == ''">Cosmospolitan.CabiRuntime</CabiRuntimeAssemblyName>
+    <!-- Default to the normal kernel compiler's Linux ELF code generator, not
+         a Linux program or host NativeAOT executable. -->
+    <_CabiTriple Condition="'$(CosmosArch)' == 'x64'">x86_64-none-elf</_CabiTriple>
+    <_CabiTriple Condition="'$(CosmosArch)' == 'arm64'">aarch64-none-elf</_CabiTriple>
+    <_CabiEmulation Condition="'$(CosmosArch)' == 'x64'">elf_x86_64</_CabiEmulation>
+    <_CabiEmulation Condition="'$(CosmosArch)' == 'arm64'">aarch64elf</_CabiEmulation>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_CabiNativeBuild)' == 'true'">
+    <!-- Explicit imports suppress Cosmos.Build.Common's kernel/ISO targets. -->
+    <PackageReference Include="Cosmos.Build.Common" GeneratePathProperty="true" ExcludeAssets="build;buildTransitive" PrivateAssets="all" />
+    <PackageReference Include="Cosmos.Build.Ilc" GeneratePathProperty="true" ExcludeAssets="build;buildTransitive" PrivateAssets="all" />
+    <PackageReference Include="Cosmos.Build.Patcher" GeneratePathProperty="true" ExcludeAssets="build;buildTransitive" PrivateAssets="all" />
+    <UnmanagedEntryPointsAssembly Include="$(AssemblyName)" />
+    <IlcArg Include="--feature:System.Diagnostics.Tracing.EventSource.IsSupported=false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CabiBuildMode)' == 'Elf' and '$(CabiRuntimeKitProject)' != ''">
+    <ProjectReference Include="$(CabiRuntimeKitProject)" />
+    <UnmanagedEntryPointsAssembly Include="$(CabiRuntimeAssemblyName)" />
+    <AutoInitializedAssemblies Include="$(CabiRuntimeAssemblyName)" Stage="Runtime" />
+    <PlugReference Include="$(CabiRuntimeAssemblyName)" />
+    <DirectPInvoke Include="*" />
+  </ItemGroup>
+  <Import Project="../Sdk/Cosmos.NativeAotHost.props" Condition="'$(_CabiNativeBuild)' == 'true'" />
+  <ItemGroup Condition="'$(CabiRuntimeNativeObjects)' != ''">
+    <CabiRuntimeNativeObject Include="$(CabiRuntimeNativeObjects)" />
+  </ItemGroup>
+</Project>

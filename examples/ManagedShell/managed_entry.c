@@ -1,5 +1,6 @@
 /* BSD-3-Clause. Freestanding user-space entry. Never execute on a host OS. */
 #include "managed_entry.h"
+#include "../../src/Common/Runtime/CabiRuntime/Native/application_startup.h"
 __attribute__((section(".note.cabi"),aligned(4),used))
 static const struct __attribute__((packed)) {uint32_t namesz,descsz,type;char name[16];cabi_elf_note descriptor;} note={
     14,24,1,"Cosmospolitan",{24,CABI_MAJOR,CABI_MINOR,MANAGED_SHELL_FEATURES,0,0}};
@@ -13,13 +14,9 @@ __attribute__((used,noinline,noreturn)) void cabi_managed_entry(const cabi_start
 #else
 #error unsupported application architecture
 #endif
-    cabi_info info={0};
     int32_t exit_code=125;
-    int64_t status=cabi_shell_trap(CABI_CALL_ABI_QUERY,(uintptr_t)&info,sizeof(info),0,0,0,0);
-    const uint64_t at=(uintptr_t)startup;
-    if (!status && at>=info.user_min && at<info.user_end &&
-        sizeof(*startup)<=info.user_end-at && !(at&7u) &&
-        !cabi_managed_check(startup,&info,arch))
+    if (!cabi_application_negotiate(startup,cabi_shell_trap,arch,MANAGED_SHELL_FEATURES,
+        CABI_STARTUP_INPUT|CABI_STARTUP_OUTPUT|CABI_STARTUP_ERROR))
         exit_code=cabi_managed_runtime_run(startup,cabi_shell_trap,arch,cosmospolitan_shell_main);
     (void)cabi_shell_trap(CABI_CALL_PROCESS_EXIT,(uint64_t)(int64_t)exit_code,0,0,0,0,0);
     __builtin_trap();

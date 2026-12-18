@@ -1,0 +1,18 @@
+<Project>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Cosmospolitan.ManagedApplication</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Common/Kernel/Cosmos.Kernel.Contracts/Abi/CabiNumbers.g.cs" Link="CabiNumbers.g.cs" />
+  </ItemGroup>
+  <Import Project="../../src/Common/Build/Cosmos.Sdk/Application/CabiApplication.props" />
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+  <Import Project="../../src/Common/Build/Cosmos.Sdk/Application/CabiApplication.targets" />
+</Project>
