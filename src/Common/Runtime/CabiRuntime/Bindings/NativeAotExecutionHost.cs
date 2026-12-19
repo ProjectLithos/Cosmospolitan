@@ -38,7 +38,7 @@ internal static unsafe partial class NativeAotExecutionHost
         WriteString("[CABI runtime] ");
         WriteString(message);
         WriteString("\n");
-        Abort(125);
+        Abort(1512); // CABI_APP_EXIT_FATAL in runtime_contract.h
         // The native abort issues PROCESS_EXIT then traps if the kernel returns.
         while (true) { }
     }

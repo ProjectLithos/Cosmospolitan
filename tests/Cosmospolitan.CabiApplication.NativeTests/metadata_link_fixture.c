@@ -3,7 +3,7 @@
 #include <stdint.h>
 struct rtr_header { uint32_t signature; uint16_t major,minor; uint32_t flags; uint16_t count; uint8_t size,type; };
 static const struct rtr_header hdr={0x525452,16,0,0,0,24,1};
-__attribute__((section(".modules"),used)) static const void * const mod=&hdr;
+__attribute__((section("__modules"),used)) static const void * mod=&hdr;
 __attribute__((section(".dotnet_eh_table"),used)) static const uint8_t eh[8]={1};
 void *RhpRegisterOsModule(void *p){return p;}
 void __managed__Startup(void){}

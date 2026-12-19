@@ -52,3 +52,30 @@ internal static unsafe partial class StopwatchPlug
     [SuppressGCTransition]
     private static partial long ReadTimestamp(ulong* value);
 }
+
+// CoreLib's eager WaitSubsystem constructor needs a process-local monitor.
+// Do not resolve Linux libSystem.Native or import the kernel scheduler.
+[Plug("Interop/Sys")]
+internal static partial class ApplicationMonitorPlug
+{
+    [PlugMember] internal static IntPtr LowLevelMonitor_Create() => Create();
+    [PlugMember] internal static void LowLevelMonitor_Destroy(IntPtr monitor) => Destroy(monitor);
+    [PlugMember] internal static void LowLevelMonitor_Acquire(IntPtr monitor) => Acquire(monitor);
+    [PlugMember] internal static void LowLevelMonitor_Release(IntPtr monitor) => Release(monitor);
+    [PlugMember] internal static void LowLevelMonitor_Signal_Release(IntPtr monitor) => Release(monitor);
+    [PlugMember] internal static void LowLevelMonitor_Wait(IntPtr monitor) => Wait(monitor);
+    [PlugMember] internal static bool LowLevelMonitor_TimedWait(IntPtr monitor, int timeoutMilliseconds) =>
+        TimedWait(monitor, timeoutMilliseconds) != 0;
+    [LibraryImport("*", EntryPoint = "cabi_monitor_create")]
+    [SuppressGCTransition] private static partial IntPtr Create();
+    [LibraryImport("*", EntryPoint = "cabi_monitor_destroy")]
+    [SuppressGCTransition] private static partial void Destroy(IntPtr monitor);
+    [LibraryImport("*", EntryPoint = "cabi_monitor_acquire")]
+    [SuppressGCTransition] private static partial void Acquire(IntPtr monitor);
+    [LibraryImport("*", EntryPoint = "cabi_monitor_release")]
+    [SuppressGCTransition] private static partial void Release(IntPtr monitor);
+    [LibraryImport("*", EntryPoint = "cabi_monitor_wait")]
+    [SuppressGCTransition] private static partial void Wait(IntPtr monitor);
+    [LibraryImport("*", EntryPoint = "cabi_monitor_timed_wait")]
+    [SuppressGCTransition] private static partial int TimedWait(IntPtr monitor, int milliseconds);
+}

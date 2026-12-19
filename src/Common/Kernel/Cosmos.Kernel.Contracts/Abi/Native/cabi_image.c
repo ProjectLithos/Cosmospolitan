@@ -60,3 +60,15 @@ int64_t cabi_prepare_shell_image(const uint8_t *image,size_t size,uint32_t arch,
     return prepare(image,size,&arg,1,arch,CABI_IMAGE_SHELL_FEATURES,CABI_IMAGE_SHELL_FEATURES,
         2,1,1,words,word_count,startup,startup_capacity);
 }
+
+/* No activation or approval occurs here. The privileged caller separately
+ * verifies the complete image digest and the approved native trap address. */
+int64_t cabi_prepare_managed_image(const uint8_t *image,size_t size,uint32_t arch,
+    uint64_t *words,size_t word_count,uint8_t *startup,size_t startup_capacity)
+{
+    static const uint8_t name[]="Cosmospolitan.ManagedApplication.elf";
+    const cabi_string arg={name,sizeof(name)-1};
+    if(arch!=CABI_ARCH_X64) return CABI_STATUS_NOT_SUPPORTED;
+    return prepare(image,size,&arg,1,arch,CABI_IMAGE_MANAGED_FEATURES,CABI_IMAGE_MANAGED_FEATURES,
+        0,1,1,words,word_count,startup,startup_capacity);
+}

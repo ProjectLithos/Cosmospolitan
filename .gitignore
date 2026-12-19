@@ -499,3 +499,6 @@ disk-audio.img
 
 # ARM64 is also a maintained architecture source directory.
 !/src/ARM64/
+
+# Local developer approval of a specific independent managed ELF.
+/src/Common/Userland/System/Cosmos.Kernel.System/Diagnostics/ApprovedCabiManaged.Local.cs

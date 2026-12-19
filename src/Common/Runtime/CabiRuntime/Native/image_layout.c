@@ -71,20 +71,23 @@ int32_t cabi_runtime_initialize(const cabi_startup *s,cabi_managed_trap trap,uin
     /* This kit is deliberately only x64/single managed thread. No privileged
      * transitions, no Linux CRT, and no guessed stack interval. The first page
      * of the static image contains the ELF/program headers in this link profile. */
-    if (!s || !trap || arch!=CABI_ARCH_X64 || s->page_size!=CABI_IMAGE_PAGE ||
-        (uintptr_t)s!=CABI_IMAGE_STARTUP || cabi_runtime_entry_stack_top!=CABI_IMAGE_STACK_TOP) return 125;
+    if (!s || !trap || arch!=CABI_ARCH_X64 || s->page_size!=CABI_IMAGE_PAGE) return CABI_APP_EXIT_LAYOUT_ARGUMENTS;
+    if ((uintptr_t)s!=CABI_IMAGE_STARTUP) return CABI_APP_EXIT_STARTUP_ADDRESS;
+    if (cabi_runtime_entry_stack_top!=CABI_IMAGE_STACK_TOP) return CABI_APP_EXIT_STACK_TOP;
     image_count=cabi_runtime_decode_ranges(__ehdr_start,CABI_IMAGE_PAGE,arch,image,CABI_RUNTIME_MAX_RANGES);
-    if (!image_count || !cabi_runtime_image_contains((uintptr_t)__ehdr_start,64,CABI_RUNTIME_IMAGE_R)) { image_count=0; return 125; }
+    if (!image_count) return CABI_APP_EXIT_IMAGE_RANGES;
+    if (!cabi_runtime_image_contains((uintptr_t)__ehdr_start,64,CABI_RUNTIME_IMAGE_R)) { image_count=0; return CABI_APP_EXIT_IMAGE_HEADER; }
     void *table=NULL;
-    if (!cabi_runtime_modules(&table) || !check_range(__eh_frame_start,__eh_frame_end) ||
-        !check_range(__dotnet_eh_table_start,__dotnet_eh_table_end)) { image_count=0; return 125; }
-    if (!capture_module_name(s)) { image_count=0; return 125; }
+    if (!cabi_runtime_modules(&table)) { image_count=0; return CABI_APP_EXIT_MODULE_TABLE; }
+    if (!check_range(__eh_frame_start,__eh_frame_end)) { image_count=0; return CABI_APP_EXIT_EH_FRAME; }
+    if (!check_range(__dotnet_eh_table_start,__dotnet_eh_table_end)) { image_count=0; return CABI_APP_EXIT_DOTNET_EH; }
+    if (!capture_module_name(s)) { image_count=0; return CABI_APP_EXIT_MODULE_NAME; }
     stack_high=cabi_runtime_entry_stack_top;
     stack_low=stack_high-CABI_IMAGE_STACK_PAGES*CABI_IMAGE_PAGE;
-    if (RhpRegisterOsModule((void *)__ehdr_start)!=(void *)__ehdr_start) { image_count=0; stack_low=stack_high=0; return 125; }
+    if (RhpRegisterOsModule((void *)__ehdr_start)!=(void *)__ehdr_start) { image_count=0; stack_low=stack_high=0; return CABI_APP_EXIT_REGISTER_MODULE; }
     __managed__Startup();
     if (cabi_managed_runtime_ready()==1) return 0;
-    image_count=0; stack_low=stack_high=0; return 125;
+    image_count=0; stack_low=stack_high=0; return CABI_APP_EXIT_NOT_READY;
 }
 void cabi_runtime_shutdown(void) {
     cabi_managed_shutdown();

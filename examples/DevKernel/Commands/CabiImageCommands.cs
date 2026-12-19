@@ -18,9 +18,9 @@ internal static class CabiImageCommands
         shell.Register("Tests", new ShellCommand
         {
             Name = "cabiimage",
-            Usage = "cabiimage [--live | --irq | --console | --input | --process | --process-system | --system | --install-system | --install-shell | --shell | --run-shell | file.elf]",
+            Usage = "cabiimage [--live | --irq | --console | --input | --process | --process-system | --system | --install-system | --install-shell | --shell | --run-shell | --stage-managed [file.elf] | --run-managed [file.elf] | file.elf]",
             Description = "Prepare or run an approved CABI diagnostic; --system reads the protected disk",
-            MaxArgs = 1,
+            MaxArgs = 2,
             Execute = static (context, args) => Run(context, args),
         });
     }
@@ -30,6 +30,14 @@ internal static class CabiImageCommands
         if (!context.IsAdministrator)
         {
             Terminal.Error("Administrator access required.");
+            return;
+        }
+        bool managedLive = args.Count >= 1 && args[0] == "--run-managed";
+        bool managedStage = managedLive || (args.Count >= 1 && args[0] == "--stage-managed");
+        bool managedBuiltIn = managedStage && args.Count == 1;
+        if (args.Count == 2 && !managedStage)
+        {
+            Terminal.Error("Usage: cabiimage --run-managed /Users/Cosmospolitan.ManagedApplication.elf");
             return;
         }
         if (args.Count == 1 && args[0] == "--install-system")
@@ -129,7 +137,11 @@ internal static class CabiImageCommands
         bool irqTest = args.Count == 1 && args[0] == "--irq";
         bool live = irqTest || system || childTest || input || console || (args.Count == 1 && args[0] == "--live");
         string name = irqTest ? "cabi-irq-fixture.elf" : system ? "System:/Command/CabiChild.elf" : childTest ? "cabi-process-fixture.elf" : input ? "cabi-input-fixture.elf" : console ? "cabi-console-fixture.elf" : live ? "cabi-hardware-fixture.elf" :
-            args.Count == 0 ? "cabi-image-fixture.elf" : context.ResolveNormalized(args[0]);
+            args.Count == 0 ? "cabi-image-fixture.elf" : managedBuiltIn ? "System:/MANAGED.ELF" :
+            context.ResolveNormalized(args[managedStage ? 1 : 0]);
+        // Preserve the original preparation-only path for the named managed ELF.
+        if (!live && name.EndsWith("/Cosmospolitan.ManagedApplication.elf", StringComparison.Ordinal))
+        { managedStage = true; }
         byte[] image;
         if (system)
         {
@@ -147,6 +159,16 @@ internal static class CabiImageCommands
                 return;
             }
             Log.WriteString("[CABI SYSTEM] read and approved System:/Command/CabiChild.elf bytes=" + image.Length + "\n");
+        }
+        else if (managedBuiltIn)
+        {
+            if (!SystemCommandStore.TryReadManagedApplication(out image, out string reason))
+            {
+                Terminal.Error(reason);
+                Terminal.Info("Run Update.bat build and Update.bat run to refresh the protected application file.");
+                return;
+            }
+            Log.WriteString("[CABI MANAGED] read protected application bytes=" + image.Length + "\n");
         }
         else if (live || args.Count == 0)
         {
@@ -183,10 +205,10 @@ internal static class CabiImageCommands
         ulong entry, stack, startup, pages;
         long status = systemChild
             ? MemoryDiagnostics.PrepareCabiSystemProcess(image, ReadSystemChild, out entry, out stack, out startup, out pages)
-            : MemoryDiagnostics.PrepareCabiImage(image, Encoding.UTF8.GetBytes(name), out entry, out stack, out startup, out pages);
+            : MemoryDiagnostics.PrepareCabiImage(image, Encoding.UTF8.GetBytes(managedStage ? (managedLive ? "cabi-managed-live.elf" : "cabi-managed-stage.elf") : name), out entry, out stack, out startup, out pages);
         if (status == 0)
         {
-            Terminal.Success(irqTest ? "CABI IRQ fixture: real interrupts delivered, user context resumed, exit 42, image retired." : systemChild ? "CABI System process: 6 parent + 3 disk child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : system ? "CABI System fixture: disk ELF, 3 SYSCALL captures, exit 42, image retired." : childTest ? "CABI process fixture: 6 parent + 3 child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
+            Terminal.Success(managedLive ? "Approved independent managed application exited 42; image retired." : managedStage ? "Managed ELF mapped and retired (not executed)." : irqTest ? "CABI IRQ fixture: real interrupts delivered, user context resumed, exit 42, image retired." : systemChild ? "CABI System process: 6 parent + 3 disk child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : system ? "CABI System fixture: disk ELF, 3 SYSCALL captures, exit 42, image retired." : childTest ? "CABI process fixture: 6 parent + 3 child SYSCALL captures, child exit 42, stale handle rejected, both images retired." : input ? "CABI input fixture: 6 SYSCALL captures, exit 42, image retired." : console ? "CABI console fixture: 4 SYSCALL captures, exit 42, image retired." : live ? "CABI hardware fixture: 3 SYSCALL captures, exit 42, image retired." :
                 "CABI image registered and retired (not executed).");
             Terminal.InfoLine("Entry", entry.ToString("X16"));
             Terminal.InfoLine("Stack top", stack.ToString("X16"));
@@ -195,7 +217,42 @@ internal static class CabiImageCommands
         }
         else
         {
-            Terminal.Error("CABI image preparation failed: " + status);
+            Terminal.Error("CABI image preparation or execution failed: " + status);
+            if (managedLive && (status is <= -3101 and >= -3111 || status is <= -3120 and >= -3130))
+            {
+                string detail = status switch
+                {
+                    -3101 => "Startup profile, handles or initial context rejected",
+                    -3102 => "Mapped startup record differs from expected bytes",
+                    -3103 => "Initial register frame rejected",
+                    -3104 => "Page-table normalization failed",
+                    -3105 => "Deferred syscall capture failed",
+                    -3106 => "Deferred syscall claim failed",
+                    -3107 => "Deferred syscall ticket mismatch",
+                    -3108 => "Deferred syscall completion failed",
+                    -3109 => "Terminal syscall frame incorrectly resumable",
+                    -3110 => "Deferred syscall resume failed",
+                    -3111 => "Application exited with a code other than 42",
+                    -3120 => "Invalid loader plan",
+                    -3121 => "Invalid segment plan",
+                    -3122 => "Segment mapping verification failed",
+                    -3123 => "Stack mapping verification failed",
+                    -3124 => "Entry, startup, guard or page count verification failed",
+                    -3125 => "Startup and stack copy verification failed",
+                    -3126 => "Native initial register construction failed",
+                    -3127 => "Initial registers or process capacity rejected",
+                    -3128 => "Process ID publication failed",
+                    -3129 => "Process retirement failed",
+                    -3130 => "Process page account not empty after retirement",
+                    _ => "Unknown managed diagnostic",
+                };
+                Terminal.InfoLine("Reason", detail);
+                Terminal.Info("See last-serial.log for the syscall phase or actual application exit code.");
+            }
+            if (managedLive && status == CabiNumbers.StatusInvalidExecutable)
+            {
+                Terminal.Info("Check that this exact independent ELF was approved before rebuilding the kernel; inspect serial output for an entry fault.");
+            }
             if (irqTest && status == -1600)
             {
                 Terminal.Info("Fixture exited correctly, but no hardware interrupt was captured; IRQ handoff not proven.");
@@ -236,7 +293,7 @@ internal static class CabiImageCommands
                 Log.WriteString("[CABI HARDWARE] phase=" + (native / 100) + " reason=" + reason + " " + detail + "\n");
             }
         }
-        Log.WriteString((live ? "[CABI HARDWARE]" : "[CABI IMAGE]") + " status=" + status + " pages=" + pages + "\n");
+        Log.WriteString((managedLive ? "[CABI MANAGED]" : live ? "[CABI HARDWARE]" : "[CABI IMAGE]") + " status=" + status + " pages=" + pages + (managedLive && status == 0 ? " retired=yes" : "") + "\n");
     }
 
     // Trusted kernel callback, invoked by the admitted child worker, not

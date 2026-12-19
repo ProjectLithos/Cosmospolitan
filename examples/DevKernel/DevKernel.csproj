@@ -9,6 +9,17 @@
     <NoWarn>$(NoWarn);COSMOS0003</NoWarn>
   </PropertyGroup>
 
+  <!-- Ship the independent application as a file, never as a reference or
+       embedded resource. The normal updater passes the exact approved ELF. -->
+  <ItemGroup Condition="'$(CosmosArch)' == 'x64' and '$(CabiManagedElf)' != ''">
+    <CosmosIsoFile Include="$(CabiManagedElf)" IsoPath="MANAGED.ELF" />
+  </ItemGroup>
+  <Target Name="RequireCabiManagedIsoFile" BeforeTargets="CollectCosmosIsoFiles"
+          Condition="'$(CosmosArch)' == 'x64' and ('$(CabiManagedElf)' != '' or '$(COSMOS_LOG_DIR)' != '')">
+    <Error Condition="'$(CabiManagedElf)' == ''" Text="The installed updater must be reloaded to build the managed application. Run Update.bat build again." />
+    <Error Condition="!Exists('$(CabiManagedElf)')" Text="Approved managed ELF is missing; refusing ISO creation." />
+  </Target>
+
   <!-- Core kernel packages (resolved from local-packages NuGet source set up by `make setup`).
        Versions are managed centrally in Directory.Packages.props. -->
   <ItemGroup>

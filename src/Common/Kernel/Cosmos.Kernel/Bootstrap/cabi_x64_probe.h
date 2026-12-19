@@ -25,6 +25,15 @@
 #define CABI_IRQ_LENGTH (CABI_PROBE_LENGTH+CABI_IRQ_PREFIX)
 /* State belongs to the kernel worker, never the application. */
 typedef struct { uint64_t vector,rcx,r11,phase; } cabi_irq_continuation;
+#define CABI_MANAGED_IRQ_FLAGS UINT64_C(0x10400) /* DF and RF; IRQ continuation only. */
+#define CABI_MANAGED_IMAGE_MAX_SPAN UINT64_C(0x2000000)
+/* Trusted loader-owned values, never supplied by the user application. */
+typedef struct { uint64_t entry,trap_return,image_end; } cabi_managed_execution;
+/* Zero on success; 1..9 identify frame checks, 10 is a separate RX walk failure. */
+unsigned cabi_managed_frame_status(const cabi_x64_frame *frame,const cabi_irq_continuation *state,
+    unsigned phase,int captured,const cabi_managed_execution *image);
+int cabi_managed_frame_valid(const cabi_x64_frame *frame,const cabi_irq_continuation *state,
+    unsigned phase,int captured,const cabi_managed_execution *image);
 int cabi_shell_frame_valid(const cabi_x64_frame *frame,const cabi_irq_continuation *state,unsigned phase,int captured);
 int cabi_irq_code_valid(const uint8_t *code,size_t size);
 int cabi_irq_frame_valid(const cabi_x64_frame *frame,unsigned phase,int captured);
@@ -54,6 +63,8 @@ unsigned cabi_probe_merge_status(uint64_t *dest,const uint64_t *kernel,const uin
  * than 128/255, 40 malformed user root, 41 overlapping buffers. */
 unsigned cabi_merge_application_root(uint64_t *dest,const uint64_t *kernel,const uint64_t *user);
 #if defined(__x86_64__)
+uint32_t cabi_probe_hardware_managed(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,
+    cabi_irq_continuation *state,const cabi_managed_execution *image);
 uint32_t cabi_probe_hardware_shell(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,cabi_irq_continuation *state);
 uint32_t cabi_probe_hardware(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase);
 uint32_t cabi_probe_hardware_irq(uint64_t root,uint64_t workspace,cabi_x64_frame *frame,unsigned phase,cabi_irq_continuation *state);

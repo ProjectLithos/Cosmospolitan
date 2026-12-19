@@ -31,7 +31,15 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Graphics\Fonts\DefaultFont.psf" />
+    <!-- Do not compile stale approvals from the old manual workflow. -->
+    <Compile Remove="Diagnostics/ApprovedCabiManaged.Local.cs" />
+    <Compile Include="$(CabiManagedApprovalFile)" Link="Diagnostics/ApprovedCabiManaged.g.cs"
+             Condition="'$(CosmosArch)' == 'x64' and '$(CabiManagedApprovalFile)' != ''" />
   </ItemGroup>
+  <Target Name="RequireCabiManagedApproval" BeforeTargets="CoreCompile"
+          Condition="'$(CosmosArch)' == 'x64' and '$(CabiManagedApprovalFile)' != ''">
+    <Error Condition="!Exists('$(CabiManagedApprovalFile)')" Text="Generated managed application approval is missing." />
+  </Target>
 
   <!--
     Generate the C# version constant for Cosmos.Kernel.System.Kernel from

@@ -62,8 +62,8 @@ internal sealed partial class OfflineAddressSpace
             BinaryPrimitives.WriteUInt16LittleEndian(info.Slice(6), CabiNumbers.Minor);
             BinaryPrimitives.WriteUInt32LittleEndian(info.Slice(8), CabiNumbers.ArchitectureX64);
             BinaryPrimitives.WriteUInt32LittleEndian(info.Slice(12), 12);
-            // Advertise only the approved Shell's development service profile.
-            if (_cabiShellLive)
+            // Features of the exact approved application profile, not global capabilities.
+            if (_cabiShellLive || _cabiManagedLive)
             {
                 BinaryPrimitives.WriteUInt64LittleEndian(info.Slice(16), process.Application.RequiredFeatures);
             }
@@ -71,7 +71,7 @@ internal sealed partial class OfflineAddressSpace
             BinaryPrimitives.WriteUInt64LittleEndian(info.Slice(32), 0x0000800000000000UL);
             return CopyCabiBuffer(request[2], info, true) ? CabiNumbers.StatusOk : CabiNumbers.StatusInvalidAddress;
         }
-        if (_cabiShellLive && operation == CabiNumbers.CallClockMonotonic)
+        if ((_cabiShellLive || _cabiManagedLive) && operation == CabiNumbers.CallClockMonotonic)
         {
             if (!CabiZeroTail(request, 3)) { return CabiNumbers.StatusInvalidArgument; }
             long timestamp = global::System.Diagnostics.Stopwatch.GetTimestamp();
@@ -122,9 +122,14 @@ internal sealed partial class OfflineAddressSpace
         {
             return handles.CanWrite(request[2]) ? DispatchCabiSize(request) : CabiNumbers.StatusBadHandle;
         }
-        if (console && (operation == CabiNumbers.CallConsoleWrite || operation == CabiNumbers.CallConsoleSetStyle))
+        if (_cabiManagedLive && operation == CabiNumbers.CallThreadYield)
         {
-            return handles.CanWrite(request[2]) ? (_cabiShellLive ? DispatchShellConsole(operation, request) : DispatchCabiConsole(operation, request)) : CabiNumbers.StatusBadHandle;
+            // Single managed thread: acknowledge the hint without promising scheduling.
+            return CabiZeroTail(request, 2) ? CabiNumbers.StatusOk : CabiNumbers.StatusInvalidArgument;
+        }
+        if (console && (operation == CabiNumbers.CallConsoleWrite || (!_cabiManagedLive && operation == CabiNumbers.CallConsoleSetStyle)))
+        {
+            return handles.CanWrite(request[2]) ? ((_cabiShellLive || _cabiManagedLive) ? DispatchShellConsole(operation, request) : DispatchCabiConsole(operation, request)) : CabiNumbers.StatusBadHandle;
         }
         return CabiNumbers.StatusNotSupported;
     }

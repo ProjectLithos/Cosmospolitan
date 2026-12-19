@@ -100,10 +100,10 @@ int64_t cabi_runtime_write(const uint8_t *bytes,uint32_t count,uint32_t error) {
 }
 int32_t cabi_managed_runtime_run(const cabi_startup *s,cabi_managed_trap trap,uint32_t arch,cabi_managed_main main) {
     if (state || !s || !trap || !main || !s->stdout_handle || !s->stderr_handle ||
-        s->page_size!=CABI_RUNTIME_PAGE_SIZE || (arch!=CABI_ARCH_X64 && arch!=CABI_ARCH_ARM64)) return 125;
+        s->page_size!=CABI_RUNTIME_PAGE_SIZE || (arch!=CABI_ARCH_X64 && arch!=CABI_ARCH_ARM64)) return CABI_APP_EXIT_RUNTIME_ARGUMENTS;
     state=1; runtime_trap=trap; stdout_handle=s->stdout_handle; stderr_handle=s->stderr_handle;
     int32_t status=cabi_runtime_initialize(s,trap,arch);
-    int32_t result=125;
+    int32_t result=status;
     if (!status) { result=main(s,trap,arch); cabi_runtime_shutdown(); }
     /* Nothing may use the retired runtime. The process loader reclaims the BSS. */
     state=2; runtime_trap=NULL; stdout_handle=stderr_handle=0;

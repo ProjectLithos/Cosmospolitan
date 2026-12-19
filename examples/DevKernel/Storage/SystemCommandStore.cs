@@ -27,10 +27,16 @@ internal static class SystemCommandStore
     private const string ShellBackup = "SHELL.OLD";
     private static int s_busy;
 
+    internal static bool TryReadManagedApplication(out byte[] image, out string reason)
+        => TryReadCore("MANAGED", out image, out reason, out _, false, true);
+
     internal static bool TryRead(string command, out byte[] image, out string reason)
         => TryRead(command, out image, out reason, out _);
 
     internal static bool TryRead(string command, out byte[] image, out string reason, out long status, bool propagateOutOfMemory = false)
+        => TryReadCore(command, out image, out reason, out status, propagateOutOfMemory, false);
+
+    private static bool TryReadCore(string command, out byte[] image, out string reason, out long status, bool propagateOutOfMemory, bool managedRoot)
     {
         image = [];
         status = CabiNumbers.StatusIoError;
@@ -60,6 +66,12 @@ internal static class SystemCommandStore
             }
             try
             {
+                if (managedRoot)
+                {
+                    bool read = ReadFile(volume.Root, "MANAGED.ELF", out image, out reason, out status);
+                    if (read) { reason = "Read System:/MANAGED.ELF"; }
+                    return read;
+                }
                 if (!TryDirectory(volume.Root, "Command", out IVfsInode? directory) || directory == null)
                 {
                     reason = "System:/Command is missing or not a directory.";

@@ -4,7 +4,9 @@
 
 Cosmospolitan aims to let developers build operating systems using monolithic, microkernel, hybrid or custom kernel architectures, while retaining the managed-language development experience of Cosmos. Common application interfaces should work independently of the selected kernel architecture.
 
-**Development update: 0.2.63 — 18 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The original ten CABI demonstration milestones are complete. The current priority is **one shared NativeAOT runtime and one shared Shell implementation with replaceable execution bindings**, not a second application collector. The existing independent ELF is a verified bootstrap and remains available during migration.
+**Development update: 0.2.66 — 19 December 2026.** The Windows x64 updater now builds and approves the independent C# ELF automatically, includes it as `MANAGED.ELF` on the ISO, and stages it on the protected fixed-disk boot partition when QEMU runs. See [0.2.66 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-66.md). Windows compilation and guest execution remain unverified.
+
+0.2.65 connects an independently linked, explicitly build-approved x64 managed ELF to the existing pinned Ring 3 execution loop and deferred CABI service dispatcher. The application remains a separate disk executable. Admission compares a SHA-256 digest of the same private file snapshot used for mapping, verifies the approved syscall return instruction, and checks the actual ELF entry and RX page mappings. Ordinary preparation still does not activate the address space. The original Shell profile remains unchanged. Host native compilation, admission and regression tests pass; actual NativeAOT final linking, Windows managed build and QEMU execution remain unverified. See [0.2.65 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-65.md).
 
 0.2.59 routes patcher diagnostics to Logs/BuildPatcher.txt or Logs/CabiApplicationPatcher.txt, retaining compilation and linking together.
 

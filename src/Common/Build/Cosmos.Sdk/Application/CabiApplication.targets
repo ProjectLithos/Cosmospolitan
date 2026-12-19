@@ -63,4 +63,16 @@
     <Move SourceFiles="$(_CabiElf).candidate" DestinationFiles="$(_CabiElf)" />
     <Message Importance="High" Text="Structurally validated CABI ELF $(_CabiElf). Trusted kernel admission is still required; do not execute on the host." />
   </Target>
+  <!-- The updater opts in after building the local compiler packages. The ELF
+       remains an independent file; generated approval contains only its digest
+       and trap address. Ordinary IDE application builds do not activate it. -->
+  <Target Name="ApproveCabiLiveImage" AfterTargets="LinkCabiApplication"
+          Condition="'$(CabiBuildMode)' == 'Elf' and '$(CabiApproveLiveImage)' == 'true'">
+    <Error Condition="'$(CosmosArch)' != 'x64' or '$(OS)' != 'Windows_NT'"
+           Text="Live managed image approval is currently available for the Windows x64 development profile." />
+    <Error Condition="'$(CabiStagingDirectory)' == ''" Text="CabiStagingDirectory is required for approved ELF staging." />
+    <MakeDir Directories="$(CabiStagingDirectory)" />
+    <Copy SourceFiles="$(_CabiElf)" DestinationFiles="$(CabiStagingDirectory)/MANAGED.ELF" />
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(_CabiRepo)../../tools/ApproveCabiManaged65.ps1&quot; -Elf &quot;$(CabiStagingDirectory)/MANAGED.ELF&quot; -LlvmNm &quot;$(CabiNm)&quot; -Validator &quot;$(CabiElfValidator)&quot; -OutputPath &quot;$(CabiStagingDirectory)/ApprovedCabiManaged.g.cs&quot;" />
+  </Target>
 </Project>

@@ -26,14 +26,14 @@ int32_t cabi_runtime_initialize(const cabi_startup *s,cabi_managed_trap t,uint32
     assert(s && t==trap && arch==CABI_ARCH_X64);
     ++initialized;
     assert(cabi_runtime_used()==0);
-    return fail_init?1:0;
+    return fail_init?CABI_APP_EXIT_MODULE_TABLE:0;
 }
 void cabi_runtime_shutdown(void) { ++shutdowns; }
 static int32_t application(const cabi_startup *s,cabi_managed_trap t,uint32_t arch) {
     assert(initialized==1 && s && t==trap && arch==CABI_ARCH_X64);
     ++ran;
     assert(RhYield()==0 && yields==1);
-    assert(cabi_managed_runtime_run(s,t,arch,application)==125); /* recursive entry refused */
+    assert(cabi_managed_runtime_run(s,t,arch,application)==CABI_APP_EXIT_RUNTIME_ARGUMENTS); /* recursive entry refused */
     assert(cabi_runtime_alloc_pages(0,CABI_RUNTIME_GC_PAGES)==NULL);
     assert(cabi_runtime_alloc_pages(UINT32_MAX,CABI_RUNTIME_GC_PAGES)==NULL);
     assert(cabi_runtime_alloc_pages(1,99)==NULL);
@@ -93,6 +93,8 @@ static int32_t application(const cabi_startup *s,cabi_managed_trap t,uint32_t ar
 int main(int argc,char **argv) {
     fail_init=argc>1 && strcmp(argv[1],"fail-init")==0;
     cabi_startup s={80,1,0,1,0,0x1050,0x1060,0,1,3,0,4096,0};
+    assert(cabi_application_negotiation_exit(CABI_STATUS_ABI_MISMATCH)==1416);
+    assert(cabi_application_negotiation_exit(CABI_STATUS_INVALID_ADDRESS)==1409);
     unsigned output_handles=CABI_STARTUP_OUTPUT|CABI_STARTUP_ERROR;
     assert(cabi_application_check_startup(&s,&offered,CABI_ARCH_X64,CABI_APPLICATION_FEATURES,output_handles)==0);
     assert(cabi_application_check_startup(&s,&offered,CABI_ARCH_X64,CABI_APPLICATION_FEATURES,output_handles|CABI_STARTUP_INPUT)==CABI_STATUS_BAD_HANDLE);
@@ -107,9 +109,9 @@ int main(int argc,char **argv) {
     assert(cabi_application_negotiate(&s,trap,CABI_ARCH_X64,CABI_APPLICATION_FEATURES,output_handles)==CABI_STATUS_ABI_MISMATCH);
     offered.page_shift=12;
     assert(!cabi_runtime_alloc_pages(1,CABI_RUNTIME_GC_PAGES));
-    assert(cabi_managed_runtime_run(&s,trap,CABI_ARCH_X64,application)==(fail_init?125:42));
+    assert(cabi_managed_runtime_run(&s,trap,CABI_ARCH_X64,application)==(fail_init?CABI_APP_EXIT_MODULE_TABLE:42));
     assert(initialized==1 && ran==(unsigned)!fail_init && shutdowns==(unsigned)!fail_init);
-    assert(cabi_managed_runtime_run(&s,trap,CABI_ARCH_X64,application)==125);
+    assert(cabi_managed_runtime_run(&s,trap,CABI_ARCH_X64,application)==CABI_APP_EXIT_RUNTIME_ARGUMENTS);
     assert(!cabi_runtime_alloc_pages(1,CABI_RUNTIME_GC_PAGES));
     assert(cabi_runtime_write((const uint8_t *)"x",1,0)==CABI_STATUS_INVALID_ARGUMENT);
     puts(fail_init?"PASS: failed initialization never invokes managed callback":"PASS: CABI negotiation, process arena, bootstrap allocation, console, lifecycle");

@@ -13,7 +13,7 @@ namespace Cosmos.Kernel.System.Diagnostics;
 public static partial class MemoryDiagnostics
 {
     /// <summary>Prepare and register an inactive CABI image, then retire it through the scheduler.
-    /// Only approved opt-in diagnostic images execute; the Shell name alone requests preparation, not execution.</summary>
+    /// Only approved opt-in diagnostic images execute; a managed staging request or the Shell name alone only prepares pages.</summary>
     public static long PrepareCabiImage(byte[] executable, byte[] name, out ulong entry,
         out ulong stack, out ulong startup, out ulong pages)
     {
@@ -54,6 +54,10 @@ internal static partial class RootSwitchProbe
     internal static unsafe partial long PrepareCabiShellImage(byte* image, nuint size,
         uint arch, ulong* words, nuint wordCount, byte* startup, nuint capacity);
 
+    [LibraryImport("*", EntryPoint = "cabi_prepare_managed_image")]
+    internal static unsafe partial long PrepareCabiManagedImage(byte* image, nuint size,
+        uint arch, ulong* words, nuint wordCount, byte* startup, nuint capacity);
+
     [LibraryImport("*", EntryPoint = "cabi_x64_initial_context")]
     internal static unsafe partial int InitialCabiContext(ulong entry, ulong stack, ulong startup,
         ulong* registers, nuint count);
@@ -92,12 +96,26 @@ internal sealed partial class OfflineAddressSpace
         OfflineAddressSpace? space = null;
         ProcessRecord? process = null;
         long result = CabiNumbers.StatusIoError;
+        bool managedLive = false;
+        long Failure(long diagnostic, string detail)
+        {
+            if (!managedLive) { return CabiNumbers.StatusIoError; }
+            global::Cosmos.Kernel.Core.IO.Serial.WriteString("[CABI MANAGED FAILURE] status=" + diagnostic + " " + detail + "\n");
+            return diagnostic;
+        }
         try
         {
             byte[] image = (byte[])executable.Clone();
             byte[] command = (byte[])name.Clone();
             bool shellStage = command.AsSpan().SequenceEqual("System:/Command/Shell.elf"u8);
             bool shellLive = shellStage && readSystemChild != null;
+            managedLive = command.AsSpan().SequenceEqual("cabi-managed-live.elf"u8);
+            bool managedStage = managedLive || command.AsSpan().SequenceEqual("cabi-managed-stage.elf"u8);
+            ulong managedTrap = 0;
+            if (managedLive && !ApprovedCabiManaged.Matches(image, out managedTrap))
+            {
+                return CabiNumbers.StatusInvalidExecutable;
+            }
             // The kernel independently compares its private immutable snapshot.
             // Neither a name nor a caller-side comparison grants activation.
             if (shellLive && !ApprovedCabiShell.Matches(image))
@@ -109,7 +127,10 @@ internal sealed partial class OfflineAddressSpace
             fixed (byte* imagePointer = image, namePointer = command, startupPointer = start)
             fixed (ulong* planPointer = plan)
             {
-                result = shellStage
+                result = managedStage
+                    ? RootSwitchProbe.PrepareCabiManagedImage(imagePointer, (nuint)image.Length,
+                        CabiNumbers.ArchitectureX64, planPointer, (nuint)plan.Length, startupPointer, (nuint)start.Length)
+                    : shellStage
                     ? RootSwitchProbe.PrepareCabiShellImage(imagePointer, (nuint)image.Length,
                         CabiNumbers.ArchitectureX64, planPointer, (nuint)plan.Length, startupPointer, (nuint)start.Length)
                     : RootSwitchProbe.PrepareCabiImage(imagePointer, (nuint)image.Length,
@@ -122,7 +143,7 @@ internal sealed partial class OfflineAddressSpace
                 plan[3] != CabiPageBytes || plan[4] == 0 || plan[4] > 32 ||
                 plan[5] < 18 || plan[5] > 1024 || plan[7] != 16)
             {
-                return CabiNumbers.StatusIoError;
+                return Failure(-3120, "invalid loader plan");
             }
             int count = (int)plan[5];
             // Each mapping can require at most three private table frames.
@@ -132,9 +153,12 @@ internal sealed partial class OfflineAddressSpace
             // neither a global hook nor a pointer supplied by user mode.
             space._cabiReadSystemChild = readSystemChild;
             space._cabiShellLive = shellLive;
+            space._cabiManagedLive = managedLive;
+            space._cabiManagedTrap = managedTrap;
             Frame? root = space._root;
             if (root == null) { return CabiNumbers.StatusOutOfMemory; }
             int mapped = 0;
+            ulong managedEnd = CabiHardwareBase;
             for (int index = 0; index < (int)plan[4]; index++)
             {
                 int i = 8 + 7 * index;
@@ -148,14 +172,21 @@ internal sealed partial class OfflineAddressSpace
                     offset > (ulong)image.Length || fileBytes > (ulong)image.Length - offset ||
                     flags is not (4 or 5 or 6) || length / CabiPageBytes > (ulong)(count - mapped))
                 {
-                    return CabiNumbers.StatusIoError;
+                    return Failure(-3121, "invalid segment plan index=" + index);
+                }
+                if (managedLive)
+                {
+                    const ulong limit = CabiHardwareBase + 0x2000000UL;
+                    if (first < CabiHardwareBase || first >= limit || length > limit - first)
+                    { return CabiNumbers.StatusInvalidExecutable; }
+                    managedEnd = global::System.Math.Max(managedEnd, first + length);
                 }
                 Access access = flags == 5 ? Code : flags == 6 ? Data : Read;
                 for (ulong page = first; page < first + length; page += CabiPageBytes)
                 {
                     if (!space.Map(page, access)) { return CabiNumbers.StatusOutOfMemory; }
                     Frame? frame = space.Walk(page, out Access observed);
-                    if (frame == null || frame.Address == null || observed != access) { return CabiNumbers.StatusIoError; }
+                    if (frame == null || frame.Address == null || observed != access) { return Failure(-3122, "segment mapping verification address=0x" + page.ToString("X")); }
                     Span<byte> bytes = new(frame.Address, CabiPageBytes);
                     bytes.Clear();
                     ulong begin = global::System.Math.Max(page, address);
@@ -167,12 +198,13 @@ internal sealed partial class OfflineAddressSpace
                     mapped++;
                 }
             }
+            space._cabiManagedEnd = managedEnd;
             ulong low = plan[1] - plan[7] * CabiPageBytes;
             for (ulong page = low; page < plan[1]; page += CabiPageBytes)
             {
                 if (!space.Map(page, Data)) { return CabiNumbers.StatusOutOfMemory; }
                 Frame? frame = space.Walk(page, out Access observed);
-                if (frame == null || frame.Address == null || observed != Data) { return CabiNumbers.StatusIoError; }
+                if (frame == null || frame.Address == null || observed != Data) { return Failure(-3123, "stack mapping verification address=0x" + page.ToString("X")); }
                 new Span<byte>(frame.Address, CabiPageBytes).Clear();
                 mapped++;
             }
@@ -182,7 +214,7 @@ internal sealed partial class OfflineAddressSpace
             if (record == null || record.Address == null || recordAccess != Read || code == null ||
                 codeAccess != Code || space.Walk(low - CabiPageBytes, out _) != null || ++mapped != count)
             {
-                return CabiNumbers.StatusIoError;
+                return Failure(-3124, "entry/startup/guard/page count verification");
             }
             // Only the fixed console fixture receives a scoped stdout handle.
             bool irqTest = command.AsSpan().SequenceEqual("cabi-irq-fixture.elf"u8);
@@ -200,7 +232,7 @@ internal sealed partial class OfflineAddressSpace
             start.AsSpan().CopyTo(new Span<byte>(record.Address, CabiPageBytes));
             if (!space.CheckCabiCopy(low, plan[1], plan[2], start))
             {
-                return CabiNumbers.StatusIoError;
+                return Failure(-3125, "startup and stack copy verification");
             }
 
             // No CPU-specific selectors or live stack pointer are selected here.
@@ -211,20 +243,20 @@ internal sealed partial class OfflineAddressSpace
                 if (RootSwitchProbe.InitialCabiContext(plan[0], plan[1], plan[2],
                     registerPointer, (nuint)registers.Length) != 1)
                 {
-                    return CabiNumbers.StatusIoError;
+                    return Failure(-3126, "native initial register construction");
                 }
             }
 
             if (registers[5] != plan[2] || registers[7] != plan[1] ||
                 registers[16] != plan[0] || registers[17] != 0x202 || SchedulerManager.ProcessCapacity == 0)
             {
-                return CabiNumbers.StatusIoError;
+                return Failure(-3127, "initial register or process capacity verification");
             }
 
             entry = plan[0]; stack = plan[1]; startup = plan[2]; pages = space._account.Pages;
             // Do not place an application root in the diagnostic root slots.
             // Once registered, only the process lifecycle owns these frames.
-            ApplicationLaunchContext application = new(root.Physical, registers, console || shellStage, input || shellStage)
+            ApplicationLaunchContext application = new(root.Physical, registers, console || shellStage || managedStage, input || shellStage)
             {
                 RequiredFeatures = plan[6],
             };
@@ -240,18 +272,53 @@ internal sealed partial class OfflineAddressSpace
             process = candidate;
             if (candidate.Id == 0)
             {
-                return CabiNumbers.StatusIoError;
+                return Failure(-3128, "process ID publication");
             }
 
             pid = candidate.Id;
             // Explicit diagnostic selection; native entry also verifies the
             // complete RX page and each expected instruction boundary.
-            if (shellStage)
+            if (managedStage)
+            {
+                result = space.CheckStagedManaged(candidate, start, plan);
+                if (result == CabiNumbers.StatusOk && managedLive)
+                {
+                    result = space.RunApprovedApplication(candidate, plan);
+                    if (result == CabiNumbers.StatusOk)
+                    {
+                        exitCode = unchecked((int)application.DeferredCall[21]);
+                        // The managed application probe explicitly returns 42 on success.
+                        // A bootstrap failure, fault or other exit is not a pass.
+                        if (exitCode != 42)
+                        {
+                            result = space.CabiLiveFailure(-3111, "application exit=" + exitCode + " expected=42; " + (exitCode switch
+                            {
+                                >= 1401 and <= 1499 => "ABI negotiation failure (status magnitude " + (exitCode - 1400) + ")",
+                                1500 => "runtime arguments or lifecycle",
+                                1501 => "layout arguments",
+                                1502 => "startup address",
+                                1503 => "initial stack top",
+                                1504 => "ELF range decoding",
+                                1505 => "ELF header mapping",
+                                1506 => "module table",
+                                1507 => "EH frame range",
+                                1508 => "NativeAOT EH table range",
+                                1509 => "module name",
+                                1510 => "OS module registration",
+                                1511 => "managed runtime not ready",
+                                1512 => "runtime fail-fast",
+                                _ => "application returned unexpected exit"
+                            }));
+                        }
+                    }
+                }
+            }
+            else if (shellStage)
             {
                 result = space.CheckStagedShell(candidate, start, plan);
                 if (result == CabiNumbers.StatusOk && shellLive)
                 {
-                    result = space.RunApprovedShell(candidate, plan);
+                    result = space.RunApprovedApplication(candidate, plan);
                     if (result == CabiNumbers.StatusOk)
                     {
                         exitCode = unchecked((int)application.DeferredCall[21]);
@@ -290,10 +357,10 @@ internal sealed partial class OfflineAddressSpace
         if (process != null && (!process.Stopping || !process.Claimed ||
             SchedulerManager.FindProcess(process.Id) != null))
         {
-            return CabiNumbers.StatusIoError;
+            return Failure(-3129, "process retirement failed; previous status=" + result);
         }
 
-        return space != null && space._account.Pages != 0 ? CabiNumbers.StatusIoError : result;
+        return space != null && space._account.Pages != 0 ? Failure(-3130, "page account not empty; previous status=" + result) : result;
     }
 
     // Single-owner, inactive image only. Never use this routine for a running
