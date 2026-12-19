@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using Cosmos.Executable.Lua;
+using Cosmos.Kernel.Contracts.Abi;
+using Cosmos.Kernel.System.Diagnostics;
+using Cosmos.Kernel.System.Sessions;
 using Cosmos.Kernel.HAL.Devices.Storage;
 using Cosmos.Kernel.System;
 using Cosmos.Kernel.System.FileSystem;
@@ -12,10 +15,9 @@ using DevKernel.Storage;
 namespace DevKernel.Shell;
 
 /// <summary>
-/// First external-command execution path. Reads Lua programs from the protected
-/// system/boot volume without publishing a mount to the ordinary VFS namespace.
-/// The existing in-kernel interpreter is not a security boundary: this path is
-/// restricted to the trusted local administrator shell during development.
+/// Resolve external commands from the protected system/boot volume.
+/// Compatible system ELFs use the scoped managed process profile for local sessions.
+/// The legacy in-kernel Lua interpreter remains restricted to administrators.
 /// </summary>
 internal static class DiskCommandLoader
 {
@@ -26,10 +28,40 @@ internal static class DiskCommandLoader
 
     public static bool TryExecute(ShellContext context, string token, string[] tokens)
     {
-        if (!context.IsAdministrator || !IsCommandName(token) || !KernelFeatures.Fat || !KernelFeatures.Storage)
+        if (!IsCommandName(token) || !KernelFeatures.Fat || !KernelFeatures.Storage)
         {
             return false;
         }
+
+        // Only host-provisioned executables on the protected partition are
+        // exposed to ordinary local sessions. User files and Lua retain their
+        // existing administrator restrictions; no privilege is delegated.
+        if (SessionManager.Current is { IsRemote: false })
+        {
+            if (SystemCommandStore.TryReadSystemExecutable(token, out byte[] image, out string reason, out long readStatus))
+            {
+                if (tokens.Length != 1)
+                {
+                    Terminal.Error("Command-line arguments are not supported by this executable loader yet.");
+                    return true;
+                }
+                Log.WriteString("[SYSTEM COMMAND] launching " + token + " from protected storage\n");
+                long status = MemoryDiagnostics.PrepareCabiImage(image, "cabi-system-command.elf"u8.ToArray(),
+                    out _, out _, out _, out _);
+                if (status != 0) { Terminal.Error(token + ": execution failed (" + status + ")."); }
+                return true;
+            }
+            if (readStatus == CabiNumbers.StatusIoError)
+            {
+                Log.WriteString("[SYSTEM COMMAND] " + reason + "\n");
+            }
+            else if (readStatus != CabiNumbers.StatusNotFound)
+            {
+                Terminal.Error(reason);
+                return true;
+            }
+        }
+        if (!context.IsAdministrator) { return false; }
 
         string name = token + Extension;
         byte[] source;

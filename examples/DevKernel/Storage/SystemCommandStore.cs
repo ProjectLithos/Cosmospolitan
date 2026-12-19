@@ -30,13 +30,17 @@ internal static class SystemCommandStore
     internal static bool TryReadManagedApplication(out byte[] image, out string reason)
         => TryReadCore("MANAGED", out image, out reason, out _, false, true);
 
+    // Root ELF files are provisioned by the host build on the protected volume.
+    internal static bool TryReadSystemExecutable(string command, out byte[] image, out string reason, out long status)
+        => TryReadCore(command, out image, out reason, out status, false, true);
+
     internal static bool TryRead(string command, out byte[] image, out string reason)
         => TryRead(command, out image, out reason, out _);
 
     internal static bool TryRead(string command, out byte[] image, out string reason, out long status, bool propagateOutOfMemory = false)
         => TryReadCore(command, out image, out reason, out status, propagateOutOfMemory, false);
 
-    private static bool TryReadCore(string command, out byte[] image, out string reason, out long status, bool propagateOutOfMemory, bool managedRoot)
+    private static bool TryReadCore(string command, out byte[] image, out string reason, out long status, bool propagateOutOfMemory, bool systemRoot)
     {
         image = [];
         status = CabiNumbers.StatusIoError;
@@ -66,10 +70,11 @@ internal static class SystemCommandStore
             }
             try
             {
-                if (managedRoot)
+                if (systemRoot)
                 {
-                    bool read = ReadFile(volume.Root, "MANAGED.ELF", out image, out reason, out status);
-                    if (read) { reason = "Read System:/MANAGED.ELF"; }
+                    string file = command + ".ELF";
+                    bool read = ReadFile(volume.Root, file, out image, out reason, out status);
+                    if (read) { reason = "Read System:/" + file; }
                     return read;
                 }
                 if (!TryDirectory(volume.Root, "Command", out IVfsInode? directory) || directory == null)

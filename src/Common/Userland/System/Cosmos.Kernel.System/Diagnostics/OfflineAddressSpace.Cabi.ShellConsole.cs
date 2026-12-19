@@ -41,7 +41,15 @@ internal sealed partial class OfflineAddressSpace
             if (value is not (8 or 9 or 10 or 13) && (value < 32 || value > 126))
             { return CabiNumbers.StatusNotSupported; }
         }
-        global::System.Console.Write(global::System.Text.Encoding.ASCII.GetString(message));
+        string text = global::System.Text.Encoding.ASCII.GetString(message);
+        if (_cabiManagedLive && request[2] == 3)
+        {
+            global::Cosmos.Kernel.Core.IO.Serial.WriteString(text);
+        }
+        else
+        {
+            global::System.Console.Write(text);
+        }
         BinaryPrimitives.WriteUInt64LittleEndian(count, (ulong)message.Length);
         return CopyCabiBuffer(request[5], count, true) ? CabiNumbers.StatusOk : CabiNumbers.StatusIoError;
     }

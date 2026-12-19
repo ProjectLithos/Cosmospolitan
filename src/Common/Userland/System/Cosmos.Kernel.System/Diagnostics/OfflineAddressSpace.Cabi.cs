@@ -13,7 +13,7 @@ namespace Cosmos.Kernel.System.Diagnostics;
 public static partial class MemoryDiagnostics
 {
     /// <summary>Prepare and register an inactive CABI image, then retire it through the scheduler.
-    /// Approved diagnostics and explicitly selected administrator-trusted applications may execute; staging alone only prepares pages.</summary>
+    /// Approved diagnostics, protected system commands and explicitly selected administrator-trusted applications may execute; staging alone only prepares pages.</summary>
     public static long PrepareCabiImage(byte[] executable, byte[] name, out ulong entry,
         out ulong stack, out ulong startup, out ulong pages)
     {
@@ -112,7 +112,8 @@ internal sealed partial class OfflineAddressSpace
             byte[] command = (byte[])name.Clone();
             bool shellStage = command.AsSpan().SequenceEqual("System:/Command/Shell.elf"u8);
             bool shellLive = shellStage && readSystemChild != null;
-            bool trustedApplication = command.AsSpan().SequenceEqual("cabi-trusted-app.elf"u8);
+            bool systemCommand = command.AsSpan().SequenceEqual("cabi-system-command.elf"u8);
+            bool trustedApplication = systemCommand || command.AsSpan().SequenceEqual("cabi-trusted-app.elf"u8);
             managedLive = trustedApplication || command.AsSpan().SequenceEqual("cabi-managed-live.elf"u8);
             bool managedStage = managedLive || command.AsSpan().SequenceEqual("cabi-managed-stage.elf"u8);
             ulong managedTrap = 0;
@@ -167,6 +168,7 @@ internal sealed partial class OfflineAddressSpace
             space._cabiShellLive = shellLive;
             space._cabiManagedLive = managedLive;
             space._cabiTrustedApplication = trustedApplication;
+            space._cabiSystemCommand = systemCommand;
             space._cabiManagedTrap = managedTrap;
             Frame? root = space._root;
             if (root == null) { return CabiNumbers.StatusOutOfMemory; }
@@ -242,6 +244,8 @@ internal sealed partial class OfflineAddressSpace
             {
                 BinaryPrimitives.WriteUInt64LittleEndian(start.AsSpan(32, 8), 2);
             }
+            // Separate runtime diagnostics from normal stdout for managed images.
+            if (managedStage) { BinaryPrimitives.WriteUInt64LittleEndian(start.AsSpan(48, 8), 3); }
             start.AsSpan().CopyTo(new Span<byte>(record.Address, CabiPageBytes));
             if (!space.CheckCabiCopy(low, plan[1], plan[2], start))
             {
@@ -269,7 +273,7 @@ internal sealed partial class OfflineAddressSpace
             entry = plan[0]; stack = plan[1]; startup = plan[2]; pages = space._account.Pages;
             // Do not place an application root in the diagnostic root slots.
             // Once registered, only the process lifecycle owns these frames.
-            ApplicationLaunchContext application = new(root.Physical, registers, console || shellStage || managedStage, input || shellStage)
+            ApplicationLaunchContext application = new(root.Physical, registers, console || shellStage || managedStage, input || shellStage, managedStage)
             {
                 RequiredFeatures = plan[6],
             };
@@ -300,7 +304,11 @@ internal sealed partial class OfflineAddressSpace
                     if (result == CabiNumbers.StatusOk)
                     {
                         exitCode = unchecked((int)application.DeferredCall[21]);
-                        if (trustedApplication)
+                        if (systemCommand && exitCode != 0)
+                        {
+                            result = space.CabiLiveFailure(-3111, "system command exit=" + exitCode);
+                        }
+                        else if (trustedApplication && !systemCommand)
                         {
                             global::System.Console.WriteLine("Application exit code: " + exitCode);
                         }

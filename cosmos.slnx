@@ -4,6 +4,7 @@
         <Project Path="examples\DevKernel\DevKernel.csproj" />
         <Project Path="examples\VisualBasicKernel\VisualBasicKernel.vbproj" />
         <Project Path="examples/ManagedApplication/ManagedApplication.csproj" />
+        <Project Path="examples/ManagedUname/ManagedUname.csproj" />
     </Folder>
     <Folder Name="/src/">
         <Project Path="src/Common/Runtime/Cosmos.BCL/Cosmos.BCL.csproj" />

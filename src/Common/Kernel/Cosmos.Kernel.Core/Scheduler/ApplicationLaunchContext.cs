@@ -6,11 +6,11 @@ internal sealed class ApplicationLaunchContext
 {
     private readonly ulong[] _registers;
 
-    internal ApplicationLaunchContext(ulong root, ulong[] registers, bool console, bool input)
+    internal ApplicationLaunchContext(ulong root, ulong[] registers, bool console, bool input, bool diagnostic = false)
     {
         Root = root;
         _registers = (ulong[])registers.Clone();
-        Handles = new ApplicationHandles(console, input);
+        Handles = new ApplicationHandles(console, input, diagnostic);
     }
 
     // One inactive thread in this development profile. Native handoff state

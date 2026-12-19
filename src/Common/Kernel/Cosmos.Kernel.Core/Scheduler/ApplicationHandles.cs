@@ -86,14 +86,17 @@ internal sealed class ApplicationHandles
     private ulong _next = 3;
     private bool _output;
     private bool _input;
+    private bool _diagnostic;
 
-    internal ApplicationHandles(bool output, bool input)
+    internal ApplicationHandles(bool output, bool input, bool diagnostic = false)
     {
         _output = output;
         _input = input;
+        _diagnostic = diagnostic;
+        if (diagnostic) { _next = 4; }
     }
 
-    internal bool CanWrite(ulong handle) => handle == 1 && _output;
+    internal bool CanWrite(ulong handle) => (handle == 1 && _output) || (handle == 3 && _diagnostic);
     internal bool CanRead(ulong handle) => handle == 2 && _input;
 
     // Reserve before queueing any side effect. Only the parent touches the
@@ -123,7 +126,8 @@ internal sealed class ApplicationHandles
 
     internal bool Close(ulong handle)
     {
-        if (CanWrite(handle)) { _output = false; return true; }
+        if (handle == 3 && _diagnostic) { _diagnostic = false; return true; }
+        if (handle == 1 && _output) { _output = false; return true; }
         if (CanRead(handle)) { _input = false; return true; }
         int slot = FindChild(handle);
         if (slot < 0) { return false; }

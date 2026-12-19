@@ -27,6 +27,7 @@ internal sealed partial class OfflineAddressSpace
     private bool _cabiShellLive;
     private bool _cabiManagedLive;
     private bool _cabiTrustedApplication;
+    private bool _cabiSystemCommand;
     private ulong _cabiManagedTrap;
     private ulong _cabiManagedEnd;
 
@@ -46,10 +47,10 @@ internal sealed partial class OfflineAddressSpace
         ApplicationLaunchContext? app = process.Application;
         if (app == null || app.RequiredFeatures != required || plan[6] != required ||
             app.Registers[16] != plan[0] || app.Registers[5] != plan[2] || app.Registers[7] != plan[1] ||
-            app.Handles.CanRead(2) || !app.Handles.CanWrite(1) ||
+            app.Handles.CanRead(2) || !app.Handles.CanWrite(1) || !app.Handles.CanWrite(3) ||
             BinaryPrimitives.ReadUInt64LittleEndian(startup.AsSpan(32, 8)) != 0 ||
             BinaryPrimitives.ReadUInt64LittleEndian(startup.AsSpan(40, 8)) != 1 ||
-            BinaryPrimitives.ReadUInt64LittleEndian(startup.AsSpan(48, 8)) != 1 ||
+            BinaryPrimitives.ReadUInt64LittleEndian(startup.AsSpan(48, 8)) != 3 ||
             Walk(plan[0], out var access) == null || access != Code)
         { return CabiLiveFailure(-3101, "startup/profile/register/handle validation"); }
         byte[] observed = new byte[CabiPageBytes];
@@ -165,7 +166,7 @@ internal sealed partial class OfflineAddressSpace
         uint phase = 0;
         ulong interrupts = 0;
         string marker = _cabiManagedLive ? "[CABI MANAGED]" : "[CABI SHELL]";
-        Serial.WriteString(marker + (_cabiTrustedApplication ? " entering administrator-trusted ELF PID=" : " entering approved independent ELF PID=") + process.Id + "\n");
+        Serial.WriteString(marker + (_cabiSystemCommand ? " entering protected system command ELF PID=" : _cabiTrustedApplication ? " entering administrator-trusted ELF PID=" : " entering approved independent ELF PID=") + process.Id + "\n");
         while (phase != uint.MaxValue && (!_cabiManagedLive || (phase < 65536 && interrupts < 65536)))
         {
             if (process.Stopping || process.StopRequested || process.Members != 0 ||
