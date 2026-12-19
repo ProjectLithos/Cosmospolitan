@@ -60,6 +60,10 @@ int32_t cabi_runtime_free_pages(void *base,uint32_t kind) {
     lengths[first]=0; kinds[first]=0; used_pages-=count;
     return 1;
 }
+int32_t cabi_runtime_is_arena(const void *address) {
+    uintptr_t at=(uintptr_t)address, start=(uintptr_t)arena;
+    return at>=start && at-start<sizeof(arena);
+}
 uint64_t cabi_runtime_capacity(void) { return sizeof(arena); }
 uint64_t cabi_runtime_used(void) { return (uint64_t)used_pages*CABI_RUNTIME_PAGE_SIZE; }
 void *cabi_runtime_bootstrap_alloc(uint32_t bytes) {
@@ -104,4 +108,25 @@ int32_t cabi_managed_runtime_run(const cabi_startup *s,cabi_managed_trap trap,ui
     /* Nothing may use the retired runtime. The process loader reclaims the BSS. */
     state=2; runtime_trap=NULL; stdout_handle=stderr_handle=0;
     return result;
+}
+
+int64_t cabi_runtime_monotonic(uint64_t *nanoseconds) {
+    if (state!=1 || !runtime_trap || !nanoseconds) return CABI_STATUS_INVALID_ARGUMENT;
+    uint64_t value=0;
+    int64_t status=runtime_trap(CABI_CALL_CLOCK_MONOTONIC,(uintptr_t)&value,0,0,0,0,0);
+    if (!status) *nanoseconds=value;
+    return status;
+}
+_Noreturn void cabi_runtime_abort(int32_t code) {
+    if (state==1 && runtime_trap)
+        (void)runtime_trap(CABI_CALL_PROCESS_EXIT,(uint64_t)(int64_t)code,0,0,0,0,0);
+    __builtin_trap();
+}
+
+/* A yield request is optional in the current CABI dispatcher. A successful
+ * request does not prove another thread was scheduled. */
+int32_t RhYield(void) {
+    if (state==1 && runtime_trap)
+        (void)runtime_trap(CABI_CALL_THREAD_YIELD,0,0,0,0,0,0);
+    return 0;
 }

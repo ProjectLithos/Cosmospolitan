@@ -1,9 +1,9 @@
 <Project>
   <Import Project="../Sdk/Cosmos.NativeAotPacks.targets" Condition="'$(_CabiNativeBuild)' == 'true'" />
   <Import Project="$(PkgCosmos_Build_Common)/build/Cosmos.Build.Common.props" Condition="'$(_CabiNativeBuild)' == 'true' and '$(PkgCosmos_Build_Common)' != ''" />
-  <Import Project="$(PkgCosmos_Build_Patcher)/build/Cosmos.Build.Patcher.props" Condition="'$(_CabiNativeBuild)' == 'true' and '$(PkgCosmos_Build_Patcher)' != ''" />
+  <Import Project="$(PkgCosmos_Build_Patcher)/build/Cosmos.Build.Patcher.props" Condition="'$(_CabiNativeBuild)' == 'true' and '$(ExcludeRestorePackageImports)' != 'true' and '$(PkgCosmos_Build_Patcher)' != '' and Exists('$(PkgCosmos_Build_Patcher)/build/Cosmos.Build.Patcher.props')" />
   <Import Project="$(PkgCosmos_Build_Ilc)/build/Cosmos.Build.Ilc.props" Condition="'$(_CabiNativeBuild)' == 'true' and '$(PkgCosmos_Build_Ilc)' != ''" />
-  <Import Project="$(PkgCosmos_Build_Patcher)/build/Cosmos.Build.Patcher.targets" Condition="'$(_CabiNativeBuild)' == 'true' and '$(PkgCosmos_Build_Patcher)' != ''" />
+  <Import Project="../../Cosmos.Build.Patcher/build/Cosmos.Build.Patcher.targets" Condition="'$(_CabiNativeBuild)' == 'true' and '$(ExcludeRestorePackageImports)' != 'true' and '$(CosmosPatcherTasksAssembly)' != '' and Exists('$(CosmosPatcherTasksAssembly)')" />
   <Import Project="$(PkgCosmos_Build_Ilc)/build/Cosmos.Build.Ilc.targets" Condition="'$(_CabiNativeBuild)' == 'true' and '$(PkgCosmos_Build_Ilc)' != ''" />
   <PropertyGroup Condition="'$(_CabiNativeBuild)' == 'true'">
     <!-- ILC must read the patched inputs, even when called independently. -->
@@ -11,18 +11,21 @@
   </PropertyGroup>
   <Import Project="$(CabiRuntimeKitTargets)" Condition="'$(CabiRuntimeKitTargets)' != ''" />
   <Target Name="ValidateCabiApplication" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(CabiBuildMode)' != 'IL' and '$(CabiBuildMode)' != 'Object' and '$(CabiBuildMode)' != 'Elf'" Text="CabiBuildMode must be IL, Object or Elf." />
+    <Error Condition="'$(ExcludeRestorePackageImports)' != 'true' and '$(_CabiNativeBuild)' == 'true' and ('$(CosmosPatcherTasksAssembly)' == '' or !Exists('$(CosmosPatcherTasksAssembly)'))" Text="Cosmos.Build.Patcher task assembly unavailable. Restore the application from the local Cosmos package feed." />
+    <Error Condition="'$(CabiBuildMode)' != 'IL' and '$(CabiBuildMode)' != 'Object' and '$(CabiBuildMode)' != 'RuntimeObject' and '$(CabiBuildMode)' != 'Elf'" Text="CabiBuildMode must be IL, Object, RuntimeObject or Elf." />
     <Error Condition="'$(_CabiNativeBuild)' == 'true' and ('$(PkgCosmos_Build_Common)' == '' or '$(PkgCosmos_Build_Ilc)' == '' or '$(PkgCosmos_Build_Patcher)' == '')" Text="Restore the application with the same CabiBuildMode and local Cosmos package version used for the kernel." />
     <Error Condition="'$(_CabiNativeBuild)' == 'true' and ('$(RuntimeIdentifier)' != 'linux-$(CosmosArch)' or '$(_CabiTriple)' == '')" Text="Select CosmosArch=x64 or arm64 and matching ELF code-generator RID." />
-    <Error Condition="'$(CabiBuildMode)' == 'Elf' and ('$(CabiRuntimeKitProject)' == '' or !Exists('$(CabiRuntimeKitProject)'))" Text="A real application-side shared-runtime project is required; 0.2.47 does not yet implement all of that project's bindings." />
+    <Error Condition="'$(_CabiRuntimeBuild)' == 'true' and ('$(CabiRuntimeKitProject)' == '' or !Exists('$(CabiRuntimeKitProject)'))" Text="A real application-side shared-runtime project is required." />
     <Error Condition="'$(CabiBuildMode)' == 'Elf' and ('$(CabiElfValidator)' == '' or !Exists('$(CabiElfValidator)'))" Text="Provide CabiElfValidator, built from validate_image.c and cabi_elf.c, before attempting a final application link." />
-    <Error Condition="'$(CabiBuildMode)' == 'Elf' and '@(CabiRuntimeNativeObject)' == ''" Text="Provide the runtime's native startup/transition objects. A stub runtime is not sufficient." />
+    <Error Condition="'$(_CabiBuiltinRuntimeKit)' == 'true' and '$(CosmosArch)' != 'x64'" Text="The built-in managed application runtime currently supports x64 only." />
+    <Error Condition="'$(CabiBuildMode)' == 'Elf' and '$(_CabiBuiltinRuntimeKit)' != 'true' and '@(CabiRuntimeNativeObject)' == ''" Text="Provide the runtime's native startup/transition objects. A stub runtime is not sufficient." />
   </Target>
   <Target Name="RejectCabiHostPublish" BeforeTargets="PrepareForPublish;Publish">
-    <Error Text="A CABI application cannot be published as a Windows or Linux executable. Use dotnet build with CabiBuildMode=Object or Elf." />
+    <Error Text="A CABI application cannot be published as a Windows or Linux executable. Use dotnet build with CabiBuildMode=Object, RuntimeObject or Elf." />
   </Target>
   <Target Name="ReportCabiNativeObject" AfterTargets="CompileWithIlc" Condition="'$(_CabiNativeBuild)' == 'true'">
     <Error Condition="!Exists('%(ManagedBinary.OutputFile)')" Text="ILC produced no application object." />
+    <Message Importance="High" Text="[CABI-STAGE] Symbols" />
     <Exec Command="&quot;$(CabiNm)&quot; --undefined-only &quot;%(ManagedBinary.OutputFile)&quot;" ConsoleToMSBuild="true">
       <Output TaskParameter="ConsoleOutput" ItemName="_CabiUndefinedSymbols" />
     </Exec>
@@ -33,15 +36,29 @@
     <PropertyGroup>
       <_CabiLinkDir>$(IlcIntermediateOutputPath)cabi/</_CabiLinkDir>
       <_CabiElf>$(NativeOutputPath)$(AssemblyName).elf</_CabiElf>
+      <_CabiArchNativeDir>$([MSBuild]::NormalizeDirectory('$(_CabiRepo)', '../x86-64/Kernel/Common/Cosmos.Kernel.Native.X64'))</_CabiArchNativeDir>
+      <_CabiLayoutArg Condition="'$(_CabiBuiltinRuntimeKit)' == 'true'">-T &quot;$(_CabiNativeDir)application_sections.ld&quot;</_CabiLayoutArg>
       <_CabiCommonFlags>--target=$(_CabiTriple) -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie</_CabiCommonFlags>
       <_CabiCommonFlags Condition="'$(CosmosArch)' == 'x64'">$(_CabiCommonFlags) -mno-red-zone -mcmodel=large</_CabiCommonFlags>
     </PropertyGroup>
+    <Message Importance="High" Text="[CABI-STAGE] Native" />
     <MakeDir Directories="$(_CabiLinkDir);$(NativeOutputPath)" />
     <Delete Files="$(_CabiElf);$(_CabiElf).candidate" />
+    <ItemGroup Condition="'$(_CabiBuiltinRuntimeKit)' == 'true'">
+      <_CabiKitCSource Include="$(_CabiNativeDir)image_ranges.c;$(_CabiNativeDir)image_layout.c;$(_CabiRepo)Kernel/Cosmos.Kernel.Native.MultiArch/C/floor.c;$(_CabiRepo)Kernel/Cosmos.Kernel.Native.MultiArch/C/isfinite.c;$(_CabiNativeDir)execution_support.c;$(_CabiNativeDir)thread_transitions.c;$(_CabiNativeDir)crash_diagnostics.c;$(_CabiRepo)Kernel/Cosmos.Kernel/Bootstrap/RhGetKnobValues.c" />
+      <_CabiKitAsmSource Include="$(_CabiArchNativeDir)Runtime/Runtime.s;$(_CabiArchNativeDir)Runtime/WriteBarriers.s;$(_CabiArchNativeDir)Runtime/InterfaceDispatch.s;$(_CabiArchNativeDir)CPU/ExceptionHandling.s;$(_CabiArchNativeDir)CPU/ContextCapture.s" />
+    </ItemGroup>
+    <Exec Condition="'$(_CabiBuiltinRuntimeKit)' == 'true'" Command="&quot;$(CabiClang)&quot; $(_CabiCommonFlags) -funwind-tables -I &quot;$(_CabiAbiDir)&quot; -c &quot;%(_CabiKitCSource.FullPath)&quot; -o &quot;$(_CabiLinkDir)%(_CabiKitCSource.Filename).o&quot;" />
+    <Exec Condition="'$(_CabiBuiltinRuntimeKit)' == 'true'" Command="&quot;$(CabiClang)&quot; --target=$(_CabiTriple) -c &quot;%(_CabiKitAsmSource.FullPath)&quot; -o &quot;$(_CabiLinkDir)%(_CabiKitAsmSource.Filename).o&quot;" />
+    <ItemGroup Condition="'$(_CabiBuiltinRuntimeKit)' == 'true'">
+      <CabiRuntimeNativeObject Include="@(_CabiKitCSource->'$(_CabiLinkDir)%(Filename).o');@(_CabiKitAsmSource->'$(_CabiLinkDir)%(Filename).o')" />
+    </ItemGroup>
     <Error Condition="!Exists('%(CabiRuntimeNativeObject.FullPath)')" Text="Missing runtime object %(CabiRuntimeNativeObject.FullPath)." />
     <Exec Command="&quot;$(CabiClang)&quot; $(_CabiCommonFlags) -I &quot;$(_CabiAbiDir)&quot; -c &quot;$(_CabiNativeDir)application_entry.c&quot; -o &quot;$(_CabiLinkDir)entry.o&quot;" />
     <Exec Command="&quot;$(CabiClang)&quot; $(_CabiCommonFlags) -I &quot;$(_CabiAbiDir)&quot; -c &quot;$(_CabiNativeDir)runtime_services.c&quot; -o &quot;$(_CabiLinkDir)services.o&quot;" />
-    <Exec Command="&quot;$(CabiLinker)&quot; -m $(_CabiEmulation) -nostdlib -static --no-undefined --no-dynamic-linker --build-id=none -z max-page-size=4096 -z norelro -z noexecstack --image-base=$(CabiImageBase) --entry=_start &quot;$(_CabiLinkDir)entry.o&quot; &quot;$(_CabiLinkDir)services.o&quot; &quot;%(ManagedBinary.OutputFile)&quot; @(CabiRuntimeNativeObject->'&quot;%(FullPath)&quot;', ' ') -o &quot;$(_CabiElf).candidate&quot;" />
+    <Message Importance="High" Text="[CABI-STAGE] Linker" />
+    <Exec Command="&quot;$(CabiLinker)&quot; -m $(_CabiEmulation) -nostdlib -static --error-limit=0 --no-undefined $(_CabiLayoutArg) --no-dynamic-linker --build-id=none -z max-page-size=4096 -z norelro -z noexecstack --image-base=$(CabiImageBase) --entry=_start &quot;$(_CabiLinkDir)entry.o&quot; &quot;$(_CabiLinkDir)services.o&quot; &quot;%(ManagedBinary.OutputFile)&quot; @(CabiRuntimeNativeObject->'&quot;%(FullPath)&quot;', ' ') -o &quot;$(_CabiElf).candidate&quot;" />
+    <Message Importance="High" Text="[CABI-STAGE] Validation" />
     <Exec Command="&quot;$(CabiElfValidator)&quot; $(CosmosArch) &quot;$(_CabiElf).candidate&quot;" />
     <Move SourceFiles="$(_CabiElf).candidate" DestinationFiles="$(_CabiElf)" />
     <Message Importance="High" Text="Structurally validated CABI ELF $(_CabiElf). Trusted kernel admission is still required; do not execute on the host." />

@@ -8,7 +8,14 @@ int main(int argc,char **argv) {
     if (argc!=3) return 2;
     uint32_t arch=!strcmp(argv[1],"x64")?CABI_ARCH_X64:!strcmp(argv[1],"arm64")?CABI_ARCH_ARM64:0;
     if (!arch) return 2;
-    FILE *file=fopen(argv[2],"rb"); if (!file) return 2;
+    FILE *file = NULL;
+#if defined(_WIN32) && defined(_MSC_VER)
+    /* Use the Microsoft CRT's checked file-opening interface on Windows. */
+    if (fopen_s(&file, argv[2], "rb") != 0 || file == NULL) return 2;
+#else
+    file = fopen(argv[2], "rb");
+    if (file == NULL) return 2;
+#endif
     if (fseek(file,0,SEEK_END)) { fclose(file); return 2; }
     long length=ftell(file);
     if (length<=0 || length>64*1024*1024 || fseek(file,0,SEEK_SET)) { fclose(file); return 2; }

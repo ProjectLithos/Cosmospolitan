@@ -9,6 +9,11 @@ namespace Cosmospolitan.ManagedApplication;
 
 internal static class Application
 {
+    // ILC split initialization requires an ECMA-335 managed entry point.
+    // CABI enters through Enter after process-local runtime initialization.
+    // Reject invocation through the ordinary managed executable entry point.
+    private static int Main() => 125;
+
     // An ordinary managed entry after the real runtime has initialized its heap,
     // modules, statics, exception dispatcher and initial thread.
     [UnmanagedCallersOnly(EntryPoint = "cosmospolitan_application_main", CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -50,6 +55,9 @@ internal static class Application
         catch (InvalidOperationException) { caught = true; }
         GC.KeepAlive(values);
         if (sum != 42 || !caught || !console.Write(text)) { return 1; }
+#if CABI_RUNTIME_PROFILE
+        Console.WriteLine("System.Console through the shared CABI runtime.");
+#endif
         return console.Write("Objects, arrays, collection and exception checks passed.\n") ? 42 : 2;
     }
 

@@ -68,7 +68,15 @@ internal static unsafe class UnwindReuseTests
         nuint* stack = stackalloc nuint[2];
         stack[1] = 0x12345678;
         state.SetRegValue(CfiArch.StackPointerReg, (nuint)stack);
-        DwarfCfiParser.ApplyUnwindRules(ref state);
+        UnwindState rejected = state;
+        Require(!DwarfCfiParser.TryApplyBoundedUnwindRules(ref rejected, (nuint)stack, (nuint)(stack + 1)),
+            "reject CFA outside stack");
+        rejected = state;
+        rejected.SetRegLocation(ra, RegSaveKind.AtCfaOffset, -24);
+        Require(!DwarfCfiParser.TryApplyBoundedUnwindRules(ref rejected, (nuint)stack, (nuint)(stack + 2)),
+            "reject saved register below stack");
+        Require(DwarfCfiParser.TryApplyBoundedUnwindRules(ref state, (nuint)stack, (nuint)(stack + 2)),
+            "accept bounded unwind");
         Require(state.ReturnAddress == stack[1] && state.StackPointer == (nuint)(stack + 2), "caller IP and SP from actual kernel unwind");
         Console.WriteLine("Shared NativeAOT DWARF method lookup and unwind tests passed.");
     }

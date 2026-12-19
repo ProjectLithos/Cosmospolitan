@@ -1,9 +1,16 @@
 <Project>
   <!-- Import alongside the real CommonRuntime/SharedNativeAotEngine manifests.
        Never import into Kernel.Core; it has its own identically named binding.
-       The collector still needs its root/synchronization/exception bindings. -->
+       The initial application binding is limited to one managed thread. -->
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)NativeAotExecutionHost.cs" Link="CabiRuntime/NativeAotExecutionHost.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)NativeAotGcPageBinding.cs" Link="CabiRuntime/NativeAotGcPageBinding.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)CabiRuntimeImage.cs" Link="CabiRuntime/CabiRuntimeImage.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)NativeAotModuleHost.cs" Link="CabiRuntime/NativeAotModuleHost.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)NativeAotGcHost.cs" Link="CabiRuntime/NativeAotGcHost.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)SingleThreadGc.cs" Link="CabiRuntime/SingleThreadGc.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ExceptionAndMetadata.cs" Link="CabiRuntime/ExceptionAndMetadata.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)SingleThreadRuntime.cs" Link="CabiRuntime/SingleThreadRuntime.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ApplicationPlugs.cs" Link="CabiRuntime/ApplicationPlugs.cs" />
   </ItemGroup>
 </Project>

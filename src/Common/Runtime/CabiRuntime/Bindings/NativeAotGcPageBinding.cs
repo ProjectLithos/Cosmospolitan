@@ -24,10 +24,17 @@ internal static unsafe partial class NativeAotGcPageBinding
         return found;
     }
 
+    internal static bool IsMetadataStorage(void* address) => Find(address, null) == Metadata;
+
     internal static bool IsBootstrapStorage(void* address)
     {
         return Find(address, null) == Bootstrap;
     }
+
+    internal static bool IsArena(void* address) => IsArenaNative(address) != 0;
+    [LibraryImport("*", EntryPoint = "cabi_runtime_is_arena")]
+    [SuppressGCTransition]
+    private static partial int IsArenaNative(void* address);
 
     private static void* Allocate(ulong count, uint kind) => count > uint.MaxValue ? null : AllocateNative((uint)count, kind);
 

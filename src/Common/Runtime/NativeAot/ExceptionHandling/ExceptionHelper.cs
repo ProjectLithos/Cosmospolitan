@@ -19,7 +19,7 @@ internal static unsafe partial class ExceptionHelper
     // the exception. Off, only an exception nothing catches is told: a line costs ~90 µs per
     // character over a 115200-baud UART, and code that catches what it throws (a script engine
     // running a page) throws dozens of times a second.
-    internal static bool s_traceThrows;
+    internal static bool s_traceThrows = false;
 
     // The funclets running on top of the dispatcher — a catch, or a finally the second pass
     // entered — recorded just before control transfers to each, with the index of the clause it
@@ -565,7 +565,8 @@ internal static unsafe partial class ExceptionHelper
     /// instructions then the FDE's body up to <paramref name="returnAddress"/>, and resolves the
     /// resulting rules into caller-side register values.
     /// </summary>
-    internal static bool UnwindOneFrameWithCFI(ref UnwindState state, nuint returnAddress)
+    internal static bool UnwindOneFrameWithCFI(ref UnwindState state, nuint returnAddress,
+        nuint stackLow = 0, nuint stackHigh = 0)
     {
         if (!MethodGcInfoLookup.TryGetMethodCFI(returnAddress, out MethodGcInfoLookup.MethodCFIInfo cfi))
         {
@@ -603,6 +604,10 @@ internal static unsafe partial class ExceptionHelper
                                             cfi.MethodStart, returnAddress,
                                             codeAlignFactor, dataAlignFactor, ref state);
 
+        if (stackHigh != 0)
+        {
+            return DwarfCfiParser.TryApplyBoundedUnwindRules(ref state, stackLow, stackHigh);
+        }
         DwarfCfiParser.ApplyUnwindRules(ref state);
         return true;
     }

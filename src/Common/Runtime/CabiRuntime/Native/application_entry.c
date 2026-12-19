@@ -3,6 +3,7 @@
 #ifndef CABI_APPLICATION_MAIN
 #define CABI_APPLICATION_MAIN cosmospolitan_application_main
 #endif
+uintptr_t cabi_runtime_entry_stack_top;
 int32_t CABI_APPLICATION_MAIN(const cabi_startup *,cabi_managed_trap,uint32_t);
 __attribute__((section(".note.cabi"),aligned(4),used))
 static const struct __attribute__((packed)) {uint32_t namesz,descsz,type;char name[16];cabi_elf_note descriptor;} note={
@@ -25,7 +26,7 @@ __attribute__((used,noinline,noreturn)) void cabi_application_entry(const cabi_s
     __builtin_trap();
 }
 #if defined(__x86_64__)
-__asm__(".text\n.global _start\n_start:\ncall cabi_application_entry\nud2\n");
+__asm__(".text\n.global _start\n_start:\nmov %rsp, cabi_runtime_entry_stack_top(%rip)\ncall cabi_application_entry\nud2\n");
 #elif defined(__aarch64__)
-__asm__(".text\n.global _start\n_start:\nbl cabi_application_entry\nbrk #0\n");
+__asm__(".text\n.global _start\n_start:\nadrp x9, cabi_runtime_entry_stack_top\nadd x9, x9, :lo12:cabi_runtime_entry_stack_top\nmov x10, sp\nstr x10, [x9]\nbl cabi_application_entry\nbrk #0\n");
 #endif

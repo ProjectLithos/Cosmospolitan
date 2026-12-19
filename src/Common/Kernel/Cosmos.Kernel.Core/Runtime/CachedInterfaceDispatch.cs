@@ -6,9 +6,13 @@ using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Cosmos.Kernel.Core.Bridge;
+#if CABI_APPLICATION_RUNTIME
+using Serial = Cosmos.Kernel.Core.Runtime.NativeAotExecutionHost;
+#else
 using Cosmos.Kernel.Core.CPU;
 using Cosmos.Kernel.Core.IO;
 using Cosmos.Kernel.Core.Memory.Heap;
+#endif
 using Internal.Runtime;
 
 namespace Cosmos.Kernel.Core.Runtime
@@ -117,7 +121,7 @@ namespace Cosmos.Kernel.Core.Runtime
             }
 
             Serial.WriteString("[CID] FAIL Cell=");
-            Serial.WriteHex((ulong)pCell);
+            Serial.WriteHex((nuint)pCell);
             Serial.WriteString(" Slot=");
             Serial.WriteHex(cellInfo.InterfaceSlot);
             Serial.WriteString("\n");
@@ -347,7 +351,9 @@ namespace Cosmos.Kernel.Core.Runtime
                 return;
             }
 
+#if !CABI_APPLICATION_RUNTIME
             InternalCpu.InterruptScope scope = InternalCpu.DisableInterruptsScope();
+#endif
             nuint sequence = Volatile.Read(ref entry->Sequence);
             if ((sequence & 1) == 0 &&
                 Interlocked.CompareExchange(ref entry->Sequence, sequence + 1, sequence) == sequence)
@@ -358,7 +364,9 @@ namespace Cosmos.Kernel.Core.Runtime
                 Volatile.Write(ref entry->Sequence, sequence + 2);
             }
 
+#if !CABI_APPLICATION_RUNTIME
             scope.Dispose();
+#endif
         }
 
         /// <summary>The cache entry of <paramref name="cell"/> and <paramref name="type"/>, as the stub finds it; null without a cache.</summary>
@@ -391,7 +399,11 @@ namespace Cosmos.Kernel.Core.Runtime
             // Allocate two cells (8 bytes * 2 = 16 bytes on 32-bit, 16 bytes * 2 = 32 bytes on 64-bit),
             // through the heap's locked entry rather than the small heap directly.
             InterfaceDispatchCell* pCell = (InterfaceDispatchCell*)
+#if CABI_APPLICATION_RUNTIME
+                NativeAotExecutionHost.AllocateBootstrapMemory((uint)(sizeof(InterfaceDispatchCell) * 2));
+#else
                 Heap.Alloc((uint)(sizeof(InterfaceDispatchCell) * 2));
+#endif
 
             if (pCell == null)
             {

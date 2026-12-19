@@ -4,9 +4,31 @@
 
 Cosmospolitan aims to let developers build operating systems using monolithic, microkernel, hybrid or custom kernel architectures, while retaining the managed-language development experience of Cosmos. Common application interfaces should work independently of the selected kernel architecture.
 
-**Development update: 0.2.47 — 18 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The original ten CABI demonstration milestones are complete. The current priority is **one shared NativeAOT runtime and one shared Shell implementation with replaceable execution bindings**, not a second application collector. The existing independent ELF is a verified bootstrap and remains available during migration.
+**Development update: 0.2.63 — 18 December 2026.** CABI (Cosmospolitan Application Binary Interface) is independently versioned as **1.0 Draft 1**. The original ten CABI demonstration milestones are complete. The current priority is **one shared NativeAOT runtime and one shared Shell implementation with replaceable execution bindings**, not a second application collector. The existing independent ELF is a verified bootstrap and remains available during migration.
+
+0.2.59 routes patcher diagnostics to Logs/BuildPatcher.txt or Logs/CabiApplicationPatcher.txt, retaining compilation and linking together.
+
+0.2.58 restores a single chronological compilation/linking log per build. The application script writes Logs/CabiApplicationBuild.txt including final status and elapsed time. The existing local updater retains its complete Update-Detailed log and separate update transcript. Automatic log splitting is disabled; no Python dependency for build logging. The 0.2.57 startup hook feature setting is retained.
+
+0.2.56 source-links existing dispatch and dependent handle helpers and native primitives for 17 of the 34 reported unresolved symbols. Final application link and managed execution remain unverified.
+
+0.2.55 fixes multiple LLVM executable matches in the CABI build script and logs the selected tool paths. Windows execution remains unverified.
+
+0.2.54 corrects Windows host ELF validator file opening and native compiler diagnostic logging. Final ELF linking and guest execution remain unverified.
+
+0.2.53 removes redundant unmanaged export registration for the primary application input. Native object generation remains unverified.
+
+0.2.52 selects the Reflection.Execution initializer supplied by the installed NativeAOT runtime pack, correcting the missing DisabledReflection initializer error in the 0.2.51 Windows build. Native object generation and guest execution remain unverified.
+
+0.2.51 corrects the managed entry point required by ILC split initialization and removes nonexistent application Stopwatch getter plugs. The 0.2.50 Windows build reached ILC with zero MSBuild warnings; native object generation and guest execution remain unverified.
+
+0.2.50 fixes IDE0130 in the independent managed application by setting its explicit root namespace to `Cosmospolitan.ManagedApplication`. The developer reported that the 0.2.49 kernel and CABI runtime library compiled successfully; native object generation and live managed execution remain unverified.
 
 > Experimental development project. Successful builds and specific diagnostic passes are not a guarantee of production readiness. The native ABI loader has passed host checks. The managed image-preparation adapter uses the existing physical-page account and page-table builder. The developer reported the 0.2.4 build correction worked. Release 0.2.5 adds initial register construction, inactive process registration and scheduler-owned retirement. Release 0.2.6 adds the deferred x86-64 syscall handoff and a kernel-thread service adapter for inactive process images. Release 0.2.7 adds the command-spawn and wait packet contracts, reference dispatch for spawn/wait/PID, and an independently linked freestanding Shell prototype for x86-64 and ARM64. Release 0.2.8 adds an opt-in x86-64 hardware diagnostic that connects an exact fixed ELF fixture to the real SYSCALL instruction, deferred process services and resource retirement. The developer reported that the 0.2.8 guest diagnostic returned -2023 before entering Ring 3. Release 0.2.9 corrects BSP TSS preparation, supplies private emergency IST stacks and reports descriptor-specific failure reasons. The 0.2.9 guest screenshot confirms ordinary CABI image preparation and retirement (27 owned pages), and live preflight now reaches -2024 rather than -2023. Release 0.2.10 corrects the shadow-root assumption: ordinary kernel slots 128 and 255 must be vacant. The 0.2.10 developer screenshot confirms three hardware SYSCALL captures, exit 42, image retirement and return to the original shell. Release 0.2.11 added a second fixed ELF fixture for console style, text output and invalid output-pointer rejection; the developer reported that it worked. Release 0.2.12 adds a third fixed fixture for real keyboard input, console dimensions, bad input-buffer rejection and echo. The developer reported that the 0.2.12 input test worked. Release 0.2.13 changes PS/2 interrupt routing to retain working IRQs instead of dropping the entire controller to periodic polling, and adds first-hardware-callback evidence in the serial log. The developer reports 0.2.13 worked and supplied the dual-channel IRQ routing log (lines 1 and 12); the new callback markers were not supplied. Release 0.2.14 moves the main loop to a normal scheduler thread when keyboard session routing is active, and adds a one-shot waiter inspection command. The developer reported that 0.2.14 worked. Release 0.2.15 adds a process-local handle namespace and a fixed parent/child execution diagnostic using real kernel-owned ELF images and the verified hardware syscall path. The developer reported that 0.2.15 worked. Release 0.2.16 moves the same trusted child execution onto a separate queued BSP scheduler worker and adds admission and completion events. The developer reported that 0.2.16 worked. Release 0.2.17 adds a private protected FAT command reader and an explicit administrator-only fixture installer, followed by a disk-backed hardware diagnostic. The developer reported that 0.2.17 worked. Release 0.2.18 connects the admitted asynchronous child worker to that private command reader, with per-parent provider scope and whole-file admission checks. The 0.2.18 Windows build failed with RS0016 because the new public diagnostic method was not registered in the local PublicAPI inventory; source integrity passed. Release 0.2.19 corrects that omission using an append-only helper before the updater captures its integrity baseline. No runtime source changes are made. General application execution remains disabled.
+
+## 0.2.48 — Shared NativeAOT application execution bindings
+
+The opt-in x64 application runtime now source-links the existing shared managed engine with process-local module, GC, stack, exception and CABI execution bindings. `RuntimeObject` and `Elf` modes connect this profile to the existing compiler pipeline. Native metadata/ELF fixtures pass; Windows ILC compilation and live managed execution remain unverified. The trusted kernel admission policy remains unchanged. A repository commit helper includes source and scripts with a meaningful release-specific commit message. See [0.2.48 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-48.md).
 
 ## 0.2.47 — Independent application build and CABI runtime service bindings
 
@@ -490,3 +512,11 @@ exception projection, never both. The existing narrow analyzer rules for CLR
 exception construction and native exported signatures accompany the files.
 See [0.2.46 release notes](Docs/ReleaseNotes/RELEASE-NOTES-0-2-46.md) for the
 Windows verification steps and new tests.
+
+0.2.60 fixes restore-time patcher task registration while retaining consolidated compiler/linker logs and separate patcher logs.
+
+0.2.61 adds process-local crash diagnostics, loader-provided module identity and initial-thread exit callbacks. Seven previously reported linker symbols remain to be addressed; Windows compilation and guest execution are unverified.
+
+0.2.62 adds the single-context native transition tracker and GC poll/trap exports. One previously reported linker symbol, RhGetCurrentThreadStackTrace, remains intentionally unresolved. Windows NativeAOT ABI and guest execution remain unverified.
+
+0.2.63 adds the managed stack-trace export using the shared CFI engine with bounded stack reads. All 34 original linker symbols are now addressed in source; Windows final linking and guest execution remain unverified.

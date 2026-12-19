@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Cosmospolitan.CabiRuntime</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsPackable>false</IsPackable>
+    <DefineConstants>$(DefineConstants);NATIVEAOT;TARGET_64BIT;CABI_APPLICATION_RUNTIME</DefineConstants>
+    <ToolCommonPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '../../../../dotnet/runtime/src/coreclr/tools/Common'))</ToolCommonPath>
+    <AotCommonPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '../../../../dotnet/runtime/src/coreclr/nativeaot/Common/src'))</AotCommonPath>
+  </PropertyGroup>
+  <Import Project="../ManagedRuntime/CommonRuntime.props" />
+  <Import Project="../NativeAot/SharedNativeAotEngine.props" />
+  <Import Project="Bindings/CabiExecutionBindings.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../Build/Cosmos.Build.API/Cosmos.Build.API.csproj" />
+    <Compile Include="../../Kernel/Cosmos.Kernel.Core/Runtime/DispatchResolve.cs" Link="NativeAot/Dispatch/DispatchResolve.cs" />
+    <Compile Include="../../Kernel/Cosmos.Kernel.Core/Runtime/CachedInterfaceDispatch.cs" Link="NativeAot/Dispatch/CachedInterfaceDispatch.cs" />
+    <Compile Include="../../Kernel/Cosmos.Kernel.Core/Runtime/MetaTable.cs" Link="NativeAot/Dispatch/MetaTable.cs" />
+    <Compile Include="../../Kernel/Cosmos.Kernel.Core/Bridge/Import/InterfaceDispatchNative.cs" Link="NativeAot/Dispatch/InterfaceDispatchNative.cs" />
+    <!-- Metadata formatter is independent of privileged code. Keep one implementation. -->
+    <Compile Include="../../Kernel/Cosmos.Kernel.Core/Runtime/StackTraceMetadata.cs" Link="NativeAot/Metadata/StackTraceMetadata.cs" />
+  </ItemGroup>
+  <Target Name="ValidateCabiRuntimeKit" BeforeTargets="CoreCompile">
+    <Error Condition="'$(CosmosArch)' != 'x64'" Text="The initial managed CABI runtime binding currently supports x64 only." />
+    <Error Condition="!Exists('$(ToolCommonPath)Internal/Runtime/RuntimeConstants.cs')" Text="The existing dotnet/runtime source dependency is required. Use the prepared Windows kernel checkout." />
+  </Target>
+</Project>

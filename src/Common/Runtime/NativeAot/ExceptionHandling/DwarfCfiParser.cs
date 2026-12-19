@@ -323,6 +323,44 @@ internal static unsafe class DwarfCfiParser
         state.ReturnAddress = state.GetRegValue(CfiArch.RaColumn);
     }
 
+    // Validate all saved-register reads before the existing interpreter dereferences them.
+    // Stack bounds are half-open; the caller's CFA may equal the upper boundary.
+    internal static bool TryApplyBoundedUnwindRules(ref UnwindState state, nuint low, nuint high)
+    {
+        if (low >= high || state.StackPointer < low || state.StackPointer >= high ||
+            state.CfaRegister >= CfiArch.RegCount)
+        {
+            return false;
+        }
+        nuint cfa = (nuint)((long)state.GetRegValue(state.CfaRegister) + state.CfaOffset);
+        if (cfa <= state.StackPointer || cfa > high)
+        {
+            return false;
+        }
+        for (int i = 0; i < CfiArch.RegCount; i++)
+        {
+            RegLocation* loc = state.GetRegLocation(i);
+            if (loc->Kind == RegSaveKind.AtCfaOffset)
+            {
+                nuint address = (nuint)((long)cfa + loc->Offset);
+                if (address < low || address >= high || high - address < (nuint)sizeof(nuint))
+                {
+                    return false;
+                }
+            }
+            else if (loc->Kind == RegSaveKind.InRegister && loc->Register >= CfiArch.RegCount)
+            {
+                return false;
+            }
+        }
+        if (state.GetRegLocation(CfiArch.RaColumn)->Kind == RegSaveKind.Undefined)
+        {
+            return false;
+        }
+        ApplyUnwindRules(ref state);
+        return true;
+    }
+
     /// <summary>
     /// Reset every register's rule to <c>SameValue</c> (the callee-saved default). Shared by every
     /// site that builds a fresh <see cref="UnwindState"/> before any FDE rules are applied.

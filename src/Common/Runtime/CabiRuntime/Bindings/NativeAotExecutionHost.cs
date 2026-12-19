@@ -1,5 +1,6 @@
 // BSD-3-Clause. Process-local execution binding for the source-shared engine.
 using System.Runtime.InteropServices;
+using System.Diagnostics.CodeAnalysis;
 
 namespace Cosmos.Kernel.Core.Runtime;
 
@@ -30,6 +31,50 @@ internal static unsafe partial class NativeAotExecutionHost
             offset += count;
         }
     }
+
+    [DoesNotReturn]
+    internal static void FailFast(string message)
+    {
+        WriteString("[CABI runtime] ");
+        WriteString(message);
+        WriteString("\n");
+        Abort(125);
+        // The native abort issues PROCESS_EXIT then traps if the kernel returns.
+        while (true) { }
+    }
+
+    internal static void WriteSigned(int value)
+    {
+        if (value < 0) { WriteString("-"); WriteNumber((nuint)(-(long)value)); }
+        else { WriteNumber((nuint)value); }
+    }
+
+    internal static bool TryWriteConsole(string? value, bool newline)
+    {
+        if (value is not null)
+        {
+            foreach (char character in value)
+            {
+                if (character is not ('\b' or '\t' or '\n' or '\r') && (character is < ' ' or > '~')) { return false; }
+            }
+            byte* bytes = stackalloc byte[128];
+            int offset = 0;
+            while (offset < value.Length)
+            {
+                int count = System.Math.Min(128, value.Length - offset);
+                for (int index = 0; index < count; index++) { bytes[index] = (byte)value[offset + index]; }
+                if (Write(bytes, (uint)count, 0) != 0) { return false; }
+                offset += count;
+            }
+        }
+        byte lineFeed = (byte)'\n';
+        return !newline || Write(&lineFeed, 1, 0) == 0;
+    }
+
+    [DoesNotReturn]
+    [LibraryImport("*", EntryPoint = "cabi_runtime_abort")]
+    [SuppressGCTransition]
+    private static partial void Abort(int code);
 
     internal static void WriteNumber(nuint value) => WriteUnsigned(value, 10);
     internal static void WriteHex(nuint value) => WriteUnsigned(value, 16);

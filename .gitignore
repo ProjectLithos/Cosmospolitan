@@ -488,3 +488,14 @@ disk-audio.img
 # Cosmos generated patcher backups (commit hygiene 0.0.113)
 *.bak
 *.bak.*
+
+# Local update envelopes, generated executables and build archives (not source).
+/cosmos-update.json
+/deleted-files.txt
+/*.zip
+*.elf
+*.elf.candidate
+*.binlog
+
+# ARM64 is also a maintained architecture source directory.
+!/src/ARM64/

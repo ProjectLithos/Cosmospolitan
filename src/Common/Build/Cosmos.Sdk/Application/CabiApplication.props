@@ -3,8 +3,12 @@
        Never import the kernel SDK, kernel linker, boot ISO or kernel plug set. -->
   <PropertyGroup>
     <CabiBuildMode Condition="'$(CabiBuildMode)' == ''">IL</CabiBuildMode>
-    <_CabiNativeBuild Condition="'$(CabiBuildMode)' == 'Object' or '$(CabiBuildMode)' == 'Elf'">true</_CabiNativeBuild>
+    <_CabiNativeBuild Condition="'$(CabiBuildMode)' == 'Object' or '$(CabiBuildMode)' == 'RuntimeObject' or '$(CabiBuildMode)' == 'Elf'">true</_CabiNativeBuild>
     <_CabiRepo>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '../../..'))</_CabiRepo>
+    <_CabiRuntimeBuild Condition="'$(CabiBuildMode)' == 'RuntimeObject' or '$(CabiBuildMode)' == 'Elf'">true</_CabiRuntimeBuild>
+    <_CabiBuiltinRuntimeKit Condition="'$(_CabiRuntimeBuild)' == 'true' and '$(CabiRuntimeKitProject)' == ''">true</_CabiBuiltinRuntimeKit>
+    <CabiRuntimeKitProject Condition="'$(_CabiBuiltinRuntimeKit)' == 'true'">$(_CabiRepo)Runtime/CabiRuntime/CabiRuntime.csproj</CabiRuntimeKitProject>
+    <DefineConstants Condition="'$(_CabiBuiltinRuntimeKit)' == 'true'">$(DefineConstants);CABI_RUNTIME_PROFILE</DefineConstants>
     <_CabiNativeDir>$(_CabiRepo)Runtime/CabiRuntime/Native/</_CabiNativeDir>
     <_CabiAbiDir>$(_CabiRepo)Kernel/Cosmos.Kernel.Contracts/Abi/Native/</_CabiAbiDir>
     <CabiClang Condition="'$(CabiClang)' == ''">clang</CabiClang>
@@ -13,8 +17,13 @@
     <CabiImageBase Condition="'$(CabiImageBase)' == ''">0x400000000000</CabiImageBase>
     <RuntimeIdentifier Condition="'$(_CabiNativeBuild)' == 'true' and '$(RuntimeIdentifier)' == ''">linux-$(CosmosArch)</RuntimeIdentifier>
     <SelfContained Condition="'$(_CabiNativeBuild)' == 'true'">false</SelfContained>
+    <!-- CABI does not support loading external startup hook assemblies. -->
+    <StartupHookSupport>false</StartupHookSupport>
     <StackTraceSupport Condition="'$(StackTraceSupport)' == ''">false</StackTraceSupport>
-    <IlcDisableReflection Condition="'$(IlcDisableReflection)' == ''">true</IlcDisableReflection>
+    <!-- Match the existing kernel profile and the Reflection.Execution assembly
+         supplied by the standard NativeAOT runtime pack. An explicit override
+         requires a runtime pack supplying DisabledReflection. -->
+    <IlcDisableReflection Condition="'$(IlcDisableReflection)' == ''">false</IlcDisableReflection>
     <EnablePatching Condition="'$(_CabiNativeBuild)' == 'true'">true</EnablePatching>
     <CabiRuntimeAssemblyName Condition="'$(CabiRuntimeAssemblyName)' == ''">Cosmospolitan.CabiRuntime</CabiRuntimeAssemblyName>
     <!-- Default to the normal kernel compiler's Linux ELF code generator, not
@@ -29,10 +38,12 @@
     <PackageReference Include="Cosmos.Build.Common" GeneratePathProperty="true" ExcludeAssets="build;buildTransitive" PrivateAssets="all" />
     <PackageReference Include="Cosmos.Build.Ilc" GeneratePathProperty="true" ExcludeAssets="build;buildTransitive" PrivateAssets="all" />
     <PackageReference Include="Cosmos.Build.Patcher" GeneratePathProperty="true" ExcludeAssets="build;buildTransitive" PrivateAssets="all" />
-    <UnmanagedEntryPointsAssembly Include="$(AssemblyName)" />
+    <!-- ILC automatically roots unmanaged exports in its primary input assembly.
+         Explicit registration is reserved for referenced runtime assemblies. -->
     <IlcArg Include="--feature:System.Diagnostics.Tracing.EventSource.IsSupported=false" />
+    <IlcArg Include="--feature:System.StartupHookProvider.IsSupported=false" />
   </ItemGroup>
-  <ItemGroup Condition="'$(CabiBuildMode)' == 'Elf' and '$(CabiRuntimeKitProject)' != ''">
+  <ItemGroup Condition="'$(_CabiRuntimeBuild)' == 'true' and '$(CabiRuntimeKitProject)' != ''">
     <ProjectReference Include="$(CabiRuntimeKitProject)" />
     <UnmanagedEntryPointsAssembly Include="$(CabiRuntimeAssemblyName)" />
     <AutoInitializedAssemblies Include="$(CabiRuntimeAssemblyName)" Stage="Runtime" />

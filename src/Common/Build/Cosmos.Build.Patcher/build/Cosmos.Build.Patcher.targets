@@ -11,34 +11,39 @@
   </PropertyGroup>
 
   <UsingTask TaskName="Cosmos.Build.Patcher.Tasks.PatcherTask"
-             AssemblyFile="$(CosmosPatcherTasksAssembly)" />
+             AssemblyFile="$(CosmosPatcherTasksAssembly)"
+             Condition="'$(CosmosPatcherTasksAssembly)' != '' and Exists('$(CosmosPatcherTasksAssembly)')" />
   <UsingTask TaskName="Cosmos.Build.Patcher.Tasks.FindPluggedAssembliesTask"
-             AssemblyFile="$(CosmosPatcherTasksAssembly)" />
+             AssemblyFile="$(CosmosPatcherTasksAssembly)"
+             Condition="'$(CosmosPatcherTasksAssembly)' != '' and Exists('$(CosmosPatcherTasksAssembly)')" />
 
-  <Target Name="Log" BeforeTargets="BeforeBuild">
-    <Message Importance="High" Text="MSBuildThisFileDirectory: '$(MSBuildThisFileDirectory)'" />
-    <Message Importance="High" Text="Configuration: '$(Configuration)'" />
-    <Message Importance="High" Text="OutputPath: '$(OutputPath)'" />
-    <Message Importance="High" Text="IntermediateOutputPath: '$(IntermediateOutputPath)'" />
-    <Message Importance="High" Text="PatcherBuildDll: '$(PatcherBuildDll)'" />
-    <Message Importance="High" Text="PatcherPath: '$(PatcherPath)'" />
-    <Message Importance="High" Text="PatcherOutputPath: '$(PatcherOutputPath)'" />
-    <Message Importance="High" Text="PatchedAssembly: '$(PatchedAssembly)'" />
-    <Message Importance="High" Text="TargetFramework: '$(TargetFramework)'" />
-    <Message Importance="High" Text="PatcherExists: Exists('$(PatcherPath)')" />
-    <Message Importance="High" Text="PatcherTask:$(PatcherTask)" />
+  <PropertyGroup>
+    <CosmosPatcherLogDirectory Condition="'$(CosmosPatcherLogDirectory)' == '' and '$(DirectoryBuildPropsPath)' != ''">$([MSBuild]::NormalizeDirectory($([System.IO.Path]::GetDirectoryName('$(DirectoryBuildPropsPath)')), 'Logs'))</CosmosPatcherLogDirectory>
+    <CosmosPatcherLogDirectory Condition="'$(CosmosPatcherLogDirectory)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', 'Logs'))</CosmosPatcherLogDirectory>
+    <CosmosPatcherLogFile Condition="'$(CosmosPatcherLogFile)' == '' and '$(_CabiNativeBuild)' == 'true'">$(CosmosPatcherLogDirectory)CabiApplicationPatcher.txt</CosmosPatcherLogFile>
+    <CosmosPatcherLogFile Condition="'$(CosmosPatcherLogFile)' == ''">$(CosmosPatcherLogDirectory)BuildPatcher.txt</CosmosPatcherLogFile>
+  </PropertyGroup>
+
+  <Target Name="InitializeCosmosPatcherLog" BeforeTargets="BeforeBuild" Condition="'$(EnablePatching)' == 'true'">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(CosmosPatcherLogFile)'))" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Overwrite="true" Encoding="UTF-8"
+                      Lines="Patcher for $(MSBuildProjectName) ($(Configuration));Started: $([System.DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'));OutputPath: $(OutputPath);IntermediateOutputPath: $(IntermediateOutputPath);TargetFramework: $(TargetFramework)" />
+    <Message Importance="High" Text="Patcher diagnostics: $(CosmosPatcherLogFile)" />
   </Target>
 
   <!--
     Run SetupPatcher before the ILCompiler step to ensure we operate on IL assemblies.
     This avoids trying to read NativeAOT outputs (native PE) with Mono.Cecil.
   -->
-  <Target Name="SetupPatcher" AfterTargets="Build" BeforeTargets="CompileWithIlc" DependsOnTargets="ResolveNAOTRuntimePack">
+  <Target Name="SetupPatcher" AfterTargets="Build" BeforeTargets="CompileWithIlc" DependsOnTargets="InitializeCosmosPatcherLog;ResolveNAOTRuntimePack">
     <PropertyGroup>
       <PatcherOutputPath Condition="$(PatcherOutputPath) == ''">$(IntermediateOutputPath)/cosmos/ref/</PatcherOutputPath>
       <!-- The Main Assembly is patched to the root folder of Cosmos to make it easy to be found by other build tools -->
       <PatchedAssembly Condition="$(PatcherOutputPath) == ''">$(IntermediateOutputPath)/cosmos/$(AssemblyName)_patched.dll</PatchedAssembly>
     </PropertyGroup>
+
+    <Error Condition="'$(CosmosPatcherTasksAssembly)' == '' or !Exists('$(CosmosPatcherTasksAssembly)')"
+           Text="Cosmos.Build.Patcher task assembly is missing. Restore the patcher package before building. See $(CosmosPatcherLogFile)." />
 
     <!-- Build candidate set of assemblies with output destinations -->
     <ItemGroup>
@@ -103,11 +108,11 @@
     <MakeDir Directories="$(PatcherOutputPath)" />
     <MakeDir Directories="$([MSBuild]::NormalizePath('$(IntermediateOutputPath)/cosmos'))" />
 
-    <Message Importance="High" Text="PlugReference Assembly Names:" />
-    <Message Importance="High" Text="  %(PlugReference.Identity)" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="PlugReference Assembly Names:" Encoding="UTF-8" Overwrite="false" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="  %(PlugReference.Identity)" Encoding="UTF-8" Overwrite="false" />
 
-    <Message Importance="High" Text="Resolved PlugRef DLL Paths:" />
-    <Message Importance="High" Text="  %(PlugRef.Identity)" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="Resolved PlugRef DLL Paths:" Encoding="UTF-8" Overwrite="false" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="  %(PlugRef.Identity)" Encoding="UTF-8" Overwrite="false" />
 
     <!-- Use FindPluggedAssembliesTask to filter only assemblies that contain target types -->
     <FindPluggedAssembliesTask PlugAssemblies="@(PlugRef)"
@@ -115,10 +120,10 @@
       <Output TaskParameter="AssembliesToPatch" ItemName="FilteredAssembliesToPatch" />
     </FindPluggedAssembliesTask>
 
-    <Message Importance="High" Text="Candidates:" />
-    <Message Importance="High" Text="  %(CandidateAssemblies.Identity)" />
-    <Message Importance="High" Text="Filtered assemblies (by plugs):" />
-    <Message Importance="High" Text="  %(FilteredAssembliesToPatch.Identity)" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="Candidates:" Encoding="UTF-8" Overwrite="false" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="  %(CandidateAssemblies.Identity)" Encoding="UTF-8" Overwrite="false" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="Filtered assemblies (by plugs):" Encoding="UTF-8" Overwrite="false" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="  %(FilteredAssembliesToPatch.Identity)" Encoding="UTF-8" Overwrite="false" />
 
     <!-- Build final patch list -->
     <ItemGroup>
@@ -138,8 +143,8 @@
       <Output TaskParameter="Filtered" ItemName="AssembliesToPatch"/>
     </RemoveDuplicates>
 
-    <Message Importance="High" Text="Assemblies selected for patching:" />
-    <Message Importance="High" Text="  %(AssembliesToPatch.Identity) -> %(AssembliesToPatch.PatcherOutputPath)" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="Assemblies selected for patching:" Encoding="UTF-8" Overwrite="false" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Lines="  %(AssembliesToPatch.Identity) -> %(AssembliesToPatch.PatcherOutputPath)" Encoding="UTF-8" Overwrite="false" />
 
     <!-- Compute patcher cache hash to skip patching when inputs haven't changed.
          The patcher produces non-deterministic output (Mono.Cecil generates new MVIDs),
@@ -164,6 +169,8 @@
 
     <Message Condition="'$(_PatcherCacheHit)' == 'true'" Importance="High"
              Text="Patcher cache hit — skipping patching (hash: $(_CurrentPatcherHash))" />
+
+    <WriteLinesToFile Condition="'$(_PatcherCacheHit)' == 'true'" File="$(CosmosPatcherLogFile)" Encoding="UTF-8" Lines="Patcher cache hit: $(_CurrentPatcherHash)" Overwrite="false" />
 
     <!-- Build the set of non-patched assemblies to copy to ref/ for ILC resolution.
          Use a delimited filename string for a robust Contains() check. -->
@@ -234,21 +241,19 @@
       <Output TaskParameter="Filtered" ItemName="_PatcherSearchDirectoryUnique" />
     </RemoveDuplicates>
 
-    <Message Importance="High"
-             Text="Batch patching: %(AssembliesToPatch.Identity) -> %(AssembliesToPatch.PatcherOutputPath)" />
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Encoding="UTF-8" Overwrite="false"
+             Lines="Batch patching: %(AssembliesToPatch.Identity) -> %(AssembliesToPatch.PatcherOutputPath)" />
 
     <Exec
-      Command="$(_CosmosPatcherCommand) patch --target &quot;%(AssembliesToPatch.Identity)&quot; --target-platform &quot;$(PatcherTargetPlatform)&quot; --output &quot;%(AssembliesToPatch.PatcherOutputPath)&quot; --plugs &quot;@(PlugRef-&gt;'%(Identity)', ';')&quot; --search &quot;@(_PatcherSearchDirectoryUnique-&gt;'%(Identity)', ';')&quot; $(_PatcherCoverageFlag)"
-      ConsoleToMSBuild="true"
-      IgnoreExitCode="true">
-      <Output TaskParameter="ExitCode" PropertyName="PatcherExitCode" />
-      <Output TaskParameter="ConsoleOutput" PropertyName="PatcherConsoleOutput" />
-    </Exec>
+      Command="$(_CosmosPatcherCommand) patch --target &quot;%(AssembliesToPatch.Identity)&quot; --target-platform &quot;$(PatcherTargetPlatform)&quot; --output &quot;%(AssembliesToPatch.PatcherOutputPath)&quot; --plugs &quot;@(PlugRef-&gt;'%(Identity)', ';')&quot; --search &quot;@(_PatcherSearchDirectoryUnique-&gt;'%(Identity)', ';')&quot; $(_PatcherCoverageFlag) &gt;&gt; &quot;$(CosmosPatcherLogFile)&quot; 2&gt;&amp;1"
+      IgnoreExitCode="false" />
 
-    <Error Condition="'$(PatcherExitCode)' != '0'"
-           Text="Cosmos.Patcher failed for &quot;%(AssembliesToPatch.Identity)&quot; with code $(PatcherExitCode): $(PatcherConsoleOutput)" />
+    <!-- Exec stops on the first failed batch; never overwrite a failed exit
+         code with a later successful batch or write a successful cache hash. -->
+    <WriteLinesToFile File="$(CosmosPatcherLogFile)" Encoding="UTF-8" Overwrite="false"
+                      Lines="All patcher invocations completed successfully." />
 
-    <Message Importance="High" Condition="'$(PatcherExitCode)' == '0'"
+    <Message Importance="High"
              Text="Cosmos.Patcher successfully patched: '%(AssembliesToPatch.PatcherOutputPath)'" />
 
     <!-- NOTE: do NOT copy the original $(OutputPath)$(AssemblyName).pdb over the

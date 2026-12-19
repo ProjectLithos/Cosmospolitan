@@ -5,7 +5,7 @@
 #include "application_startup.h"
 #include "runtime_services.h"
 
-static unsigned initialized,ran,shutdowns,trap_calls,write_mode;
+static unsigned initialized,ran,shutdowns,trap_calls,write_mode,yields;
 static uint64_t written,expected_handle=1;
 static int fail_init;
 static cabi_info offered={40,1,0,CABI_ARCH_X64,12,CABI_APPLICATION_FEATURES,4096,UINT64_C(0x800000000000)};
@@ -13,6 +13,8 @@ static int64_t trap(uint32_t number,uint64_t a,uint64_t b,uint64_t c,uint64_t d,
     (void)e; (void)f;
     ++trap_calls;
     if (number==CABI_CALL_ABI_QUERY) { assert(b==sizeof(offered)); *(cabi_info *)(uintptr_t)a=offered; return 0; }
+    if (number==CABI_CALL_CLOCK_MONOTONIC) { assert(a && !b && !c && !d); if (write_mode==1) return CABI_STATUS_IO_ERROR; *(uint64_t *)(uintptr_t)a=123456789; return 0; }
+    if (number==CABI_CALL_THREAD_YIELD) { assert(!a && !b && !c && !d && !e && !f); ++yields; return CABI_STATUS_NOT_SUPPORTED; }
     assert(number==CABI_CALL_CONSOLE_WRITE && a==expected_handle && b && c>0 && c<=1024 && d);
     if (write_mode==1) return CABI_STATUS_IO_ERROR;
     uint64_t *done=(uint64_t *)(uintptr_t)d;
@@ -30,6 +32,7 @@ void cabi_runtime_shutdown(void) { ++shutdowns; }
 static int32_t application(const cabi_startup *s,cabi_managed_trap t,uint32_t arch) {
     assert(initialized==1 && s && t==trap && arch==CABI_ARCH_X64);
     ++ran;
+    assert(RhYield()==0 && yields==1);
     assert(cabi_managed_runtime_run(s,t,arch,application)==125); /* recursive entry refused */
     assert(cabi_runtime_alloc_pages(0,CABI_RUNTIME_GC_PAGES)==NULL);
     assert(cabi_runtime_alloc_pages(UINT32_MAX,CABI_RUNTIME_GC_PAGES)==NULL);
@@ -42,12 +45,14 @@ static int32_t application(const cabi_startup *s,cabi_managed_trap t,uint32_t ar
     assert(cabi_runtime_find_pages(p+8193,&head)==CABI_RUNTIME_GC_PAGES && head==p);
     assert(cabi_runtime_find_pages(q+4097,&head)==CABI_RUNTIME_METADATA_PAGES && head==q);
     assert(cabi_runtime_find_pages(NULL,&head)==0 && !head);
+    assert(cabi_runtime_is_arena(p) && cabi_runtime_is_arena(q+4097) && !cabi_runtime_is_arena(&head));
     assert(!cabi_runtime_free_pages(p+4096,CABI_RUNTIME_GC_PAGES));
     assert(!cabi_runtime_free_pages(p,CABI_RUNTIME_METADATA_PAGES));
     for (size_t i=0;i<3*4096;++i) assert(p[i]==0);
     p[0]=0xaa; p[12287]=0xbb;
     assert(cabi_runtime_free_pages(p,CABI_RUNTIME_GC_PAGES));
     assert(!cabi_runtime_free_pages(p,CABI_RUNTIME_GC_PAGES));
+    assert(cabi_runtime_is_arena(p) && !cabi_runtime_find_pages(p,NULL));
     uint8_t *r=cabi_runtime_alloc_pages(3,CABI_RUNTIME_GC_PAGES);
     assert(r==p && r[0]==0 && r[12287]==0);
     assert(cabi_runtime_free_pages(r,CABI_RUNTIME_GC_PAGES));
@@ -78,6 +83,10 @@ static int32_t application(const cabi_startup *s,cabi_managed_trap t,uint32_t ar
     expected_handle=1;
     for (write_mode=1;write_mode<=3;++write_mode) assert(cabi_runtime_write(message,1,0)==CABI_STATUS_IO_ERROR);
     write_mode=0;
+    uint64_t now=0; assert(cabi_runtime_monotonic(&now)==0 && now==123456789);
+    write_mode=1; now=42; assert(cabi_runtime_monotonic(&now)==CABI_STATUS_IO_ERROR && now==42);
+    write_mode=0;
+    assert(cabi_runtime_monotonic(NULL)==CABI_STATUS_INVALID_ARGUMENT);
     assert(cabi_runtime_write(NULL,0,0)==0);
     return 42;
 }

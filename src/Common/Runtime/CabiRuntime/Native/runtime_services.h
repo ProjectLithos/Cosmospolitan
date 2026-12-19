@@ -15,10 +15,14 @@ void cabi_runtime_shutdown(void);
 void *cabi_runtime_alloc_pages(uint32_t count,uint32_t kind);
 int32_t cabi_runtime_free_pages(void *base,uint32_t kind);
 uint32_t cabi_runtime_find_pages(const void *address,void **base);
+int32_t cabi_runtime_is_arena(const void *address);
 uint64_t cabi_runtime_capacity(void);
 uint64_t cabi_runtime_used(void);
 void *cabi_runtime_bootstrap_alloc(uint32_t bytes);
 void cabi_runtime_fill(void *destination,uint8_t value,int32_t count);
 void cabi_runtime_move(void *destination,const void *source,int32_t count);
 int64_t cabi_runtime_write(const uint8_t *bytes,uint32_t count,uint32_t error);
+int64_t cabi_runtime_monotonic(uint64_t *nanoseconds);
+int32_t RhYield(void);
+_Noreturn void cabi_runtime_abort(int32_t code);
 #endif

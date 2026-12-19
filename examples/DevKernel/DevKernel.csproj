@@ -1,4 +1,5 @@
-<Project Sdk="Cosmos.Sdk">
+<Project>
+  <Import Project="Sdk.props" Sdk="Cosmos.Sdk" />
 
   <PropertyGroup>
     <CosmosKernelClass>DevKernel.Kernel</CosmosKernelClass>
@@ -67,4 +68,23 @@
     <DirectPInvoke Include="test" />
   </ItemGroup>
 
+  <!-- The SDK supplies the package reference. Restore its task binaries, but
+       select the maintained build targets explicitly, once, rather than
+       mixing the cached and maintained target definitions. -->
+  <ItemGroup>
+    <PackageReference Update="Cosmos.Build.Patcher" GeneratePathProperty="true" ExcludeAssets="build;buildTransitive" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Cosmos.Sdk" />
+  <!-- During NuGet restore the generated package properties are deliberately
+       unavailable. Do not register tasks in that evaluation. -->
+  <Import Project="$(PkgCosmos_Build_Patcher)/build/Cosmos.Build.Patcher.props"
+          Condition="'$(ExcludeRestorePackageImports)' != 'true' and '$(PkgCosmos_Build_Patcher)' != '' and Exists('$(PkgCosmos_Build_Patcher)/build/Cosmos.Build.Patcher.props')" />
+  <Import Project="../../src/Common/Build/Cosmos.Build.Patcher/build/Cosmos.Build.Patcher.targets"
+          Condition="'$(ExcludeRestorePackageImports)' != 'true' and '$(CosmosPatcherTasksAssembly)' != '' and Exists('$(CosmosPatcherTasksAssembly)')" />
+  <Target Name="ValidateDevKernelPatcherPackage" BeforeTargets="PrepareForBuild"
+          Condition="'$(ExcludeRestorePackageImports)' != 'true'">
+    <Error Condition="'$(PkgCosmos_Build_Patcher)' == '' or '$(CosmosPatcherTasksAssembly)' == '' or !Exists('$(CosmosPatcherTasksAssembly)')"
+           Text="Cosmos.Build.Patcher task assembly unavailable. Restore DevKernel from the local Cosmos package feed. Package: $(PkgCosmos_Build_Patcher); tasks: $(CosmosPatcherTasksAssembly)." />
+  </Target>
 </Project>
