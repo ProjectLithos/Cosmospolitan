@@ -72,3 +72,61 @@ int64_t cabi_prepare_managed_image(const uint8_t *image,size_t size,uint32_t arc
     return prepare(image,size,&arg,1,arch,CABI_IMAGE_MANAGED_FEATURES,CABI_IMAGE_MANAGED_FEATURES,
         0,1,1,words,word_count,startup,startup_capacity);
 }
+
+static uint16_t trap_u16(const uint8_t *p){return (uint16_t)(p[0]|((uint16_t)p[1]<<8));}
+static uint32_t trap_u32(const uint8_t *p){return (uint32_t)trap_u16(p)|((uint32_t)trap_u16(p+2)<<16);}
+static uint64_t trap_u64(const uint8_t *p){return (uint64_t)trap_u32(p)|((uint64_t)trap_u32(p+4)<<32);}
+static int trap_inside(uint64_t at,uint64_t len,uint64_t max){return at<=max && len<=max-at;}
+static int trap_same(const uint8_t *p,const char *s,size_t n){for(size_t i=0;i<n;i++)if(p[i]!=(uint8_t)s[i])return 0;return 1;}
+
+/* Resolve the named CABI trap from an unstripped, structurally validated ELF.
+ * Metadata is untrusted; require a unique defined text symbol and file-backed RX bytes.
+ * This is format admission, not an authenticity or sandbox-security guarantee. */
+int64_t cabi_find_managed_trap(const uint8_t *image,size_t size,uint64_t *trap)
+{
+    if(!trap) return CABI_STATUS_INVALID_ARGUMENT;
+    *trap=0;
+    if(!image || size>8u*1024u*1024u) return CABI_STATUS_INVALID_EXECUTABLE;
+    const cabi_elf_policy policy={UINT64_C(0x400000000000),UINT64_C(0x400002000000),
+        CABI_IMAGE_MANAGED_FEATURES,(CABI_IMAGE_MAX_PAGES-CABI_IMAGE_STACK_PAGES-1)*UINT64_C(4096),CABI_ARCH_X64,12};
+    cabi_elf_plan plan;
+    int64_t status=cabi_elf_validate(image,size,&policy,&plan);
+    if(status) return status;
+    if(plan.required_features!=CABI_IMAGE_MANAGED_FEATURES) return CABI_STATUS_ABI_MISMATCH;
+    uint64_t shoff=trap_u64(image+40); unsigned count=trap_u16(image+60);
+    if(!count || count>4096 || trap_u16(image+58)!=64 || shoff<64 || !trap_inside(shoff,(uint64_t)count*64,size))
+        return CABI_STATUS_INVALID_EXECUTABLE;
+    static const char name[]="cabi_application_trap_return";
+    uint64_t found=0; unsigned tables=0;
+    for(unsigned i=1;i<count;i++) {
+        const uint8_t *sh=image+shoff+(uint64_t)i*64;
+        if(trap_u32(sh+4)!=2) continue; /* SHT_SYMTAB */
+        if(++tables!=1) return CABI_STATUS_INVALID_EXECUTABLE;
+        uint64_t off=trap_u64(sh+24),len=trap_u64(sh+32); unsigned link=trap_u32(sh+40);
+        if(!link || link>=count || trap_u64(sh+56)!=24 || len%24 || !trap_inside(off,len,size))
+            return CABI_STATUS_INVALID_EXECUTABLE;
+        const uint8_t *strings=image+shoff+(uint64_t)link*64;
+        uint64_t so=trap_u64(strings+24),sl=trap_u64(strings+32);
+        if(trap_u32(strings+4)!=3 || !trap_inside(so,sl,size)) return CABI_STATUS_INVALID_EXECUTABLE;
+        for(uint64_t at=0;at<len;at+=24) {
+            const uint8_t *sym=image+off+at; uint64_t sn=trap_u32(sym);
+            if(!trap_inside(sn,sizeof(name),sl) || !trap_same(image+so+sn,name,sizeof(name))) continue;
+            unsigned ndx=trap_u16(sym+6),type=sym[4]&15u;
+            if(found || !ndx || ndx>=count || (type!=0 && type!=2)) return CABI_STATUS_INVALID_EXECUTABLE;
+            const uint8_t *section=image+shoff+(uint64_t)ndx*64;
+            uint64_t val=trap_u64(sym+8), sa=trap_u64(section+16),ss=trap_u64(section+32);
+            if((trap_u64(section+8)&7u)!=6u || val<sa || val-sa<2 || val-sa>=ss) return CABI_STATUS_INVALID_EXECUTABLE;
+            for(unsigned j=0;j<plan.count;j++) {
+                const cabi_elf_segment *s=&plan.segments[j];
+                if(s->flags!=5 || val<s->address || val-s->address<2 || val-s->address>=s->file_bytes) continue;
+                uint64_t pos=s->file_offset+val-s->address;
+                if(image[pos-2]!=0x0f || image[pos-1]!=0x05 || image[pos]!=0xc3) return CABI_STATUS_INVALID_EXECUTABLE;
+                found=val;
+            }
+            if(!found) return CABI_STATUS_INVALID_EXECUTABLE;
+        }
+    }
+    if(!found) return CABI_STATUS_INVALID_EXECUTABLE;
+    *trap=found;
+    return CABI_STATUS_OK;
+}

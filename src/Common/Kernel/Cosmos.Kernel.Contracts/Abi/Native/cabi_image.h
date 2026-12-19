@@ -29,4 +29,5 @@ int64_t cabi_prepare_shell_image(const uint8_t *image,size_t size,uint32_t arch,
 #define CABI_IMAGE_MANAGED_FEATURES (CABI_FEATURE_BOOTSTRAP | CABI_FEATURE_CONSOLE_WRITE | CABI_FEATURE_MANAGED_RUNTIME)
 int64_t cabi_prepare_managed_image(const uint8_t *image,size_t size,uint32_t arch,
     uint64_t *words,size_t word_count,uint8_t *startup,size_t startup_capacity);
+int64_t cabi_find_managed_trap(const uint8_t *image,size_t size,uint64_t *trap);
 #endif

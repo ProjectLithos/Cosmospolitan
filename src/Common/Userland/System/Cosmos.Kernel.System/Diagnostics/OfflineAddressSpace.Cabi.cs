@@ -13,7 +13,7 @@ namespace Cosmos.Kernel.System.Diagnostics;
 public static partial class MemoryDiagnostics
 {
     /// <summary>Prepare and register an inactive CABI image, then retire it through the scheduler.
-    /// Only approved opt-in diagnostic images execute; a managed staging request or the Shell name alone only prepares pages.</summary>
+    /// Approved diagnostics and explicitly selected administrator-trusted applications may execute; staging alone only prepares pages.</summary>
     public static long PrepareCabiImage(byte[] executable, byte[] name, out ulong entry,
         out ulong stack, out ulong startup, out ulong pages)
     {
@@ -57,6 +57,9 @@ internal static partial class RootSwitchProbe
     [LibraryImport("*", EntryPoint = "cabi_prepare_managed_image")]
     internal static unsafe partial long PrepareCabiManagedImage(byte* image, nuint size,
         uint arch, ulong* words, nuint wordCount, byte* startup, nuint capacity);
+
+    [LibraryImport("*", EntryPoint = "cabi_find_managed_trap")]
+    internal static unsafe partial long FindManagedTrap(byte* image, nuint size, ulong* trap);
 
     [LibraryImport("*", EntryPoint = "cabi_x64_initial_context")]
     internal static unsafe partial int InitialCabiContext(ulong entry, ulong stack, ulong startup,
@@ -109,10 +112,19 @@ internal sealed partial class OfflineAddressSpace
             byte[] command = (byte[])name.Clone();
             bool shellStage = command.AsSpan().SequenceEqual("System:/Command/Shell.elf"u8);
             bool shellLive = shellStage && readSystemChild != null;
-            managedLive = command.AsSpan().SequenceEqual("cabi-managed-live.elf"u8);
+            bool trustedApplication = command.AsSpan().SequenceEqual("cabi-trusted-app.elf"u8);
+            managedLive = trustedApplication || command.AsSpan().SequenceEqual("cabi-managed-live.elf"u8);
             bool managedStage = managedLive || command.AsSpan().SequenceEqual("cabi-managed-stage.elf"u8);
             ulong managedTrap = 0;
-            if (managedLive && !ApprovedCabiManaged.Matches(image, out managedTrap))
+            if (trustedApplication)
+            {
+                fixed (byte* file = image)
+                {
+                    result = RootSwitchProbe.FindManagedTrap(file, (nuint)image.Length, &managedTrap);
+                }
+                if (result != CabiNumbers.StatusOk) { return result; }
+            }
+            else if (managedLive && !ApprovedCabiManaged.Matches(image, out managedTrap))
             {
                 return CabiNumbers.StatusInvalidExecutable;
             }
@@ -154,6 +166,7 @@ internal sealed partial class OfflineAddressSpace
             space._cabiReadSystemChild = readSystemChild;
             space._cabiShellLive = shellLive;
             space._cabiManagedLive = managedLive;
+            space._cabiTrustedApplication = trustedApplication;
             space._cabiManagedTrap = managedTrap;
             Frame? root = space._root;
             if (root == null) { return CabiNumbers.StatusOutOfMemory; }
@@ -287,9 +300,13 @@ internal sealed partial class OfflineAddressSpace
                     if (result == CabiNumbers.StatusOk)
                     {
                         exitCode = unchecked((int)application.DeferredCall[21]);
+                        if (trustedApplication)
+                        {
+                            global::System.Console.WriteLine("Application exit code: " + exitCode);
+                        }
                         // The managed application probe explicitly returns 42 on success.
                         // A bootstrap failure, fault or other exit is not a pass.
-                        if (exitCode != 42)
+                        if (!trustedApplication && exitCode != 42)
                         {
                             result = space.CabiLiveFailure(-3111, "application exit=" + exitCode + " expected=42; " + (exitCode switch
                             {

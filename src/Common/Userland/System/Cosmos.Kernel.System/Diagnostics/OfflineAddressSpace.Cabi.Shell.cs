@@ -26,6 +26,7 @@ internal sealed partial class OfflineAddressSpace
 {
     private bool _cabiShellLive;
     private bool _cabiManagedLive;
+    private bool _cabiTrustedApplication;
     private ulong _cabiManagedTrap;
     private ulong _cabiManagedEnd;
 
@@ -164,7 +165,7 @@ internal sealed partial class OfflineAddressSpace
         uint phase = 0;
         ulong interrupts = 0;
         string marker = _cabiManagedLive ? "[CABI MANAGED]" : "[CABI SHELL]";
-        Serial.WriteString(marker + " entering approved independent ELF PID=" + process.Id + "\n");
+        Serial.WriteString(marker + (_cabiTrustedApplication ? " entering administrator-trusted ELF PID=" : " entering approved independent ELF PID=") + process.Id + "\n");
         while (phase != uint.MaxValue && (!_cabiManagedLive || (phase < 65536 && interrupts < 65536)))
         {
             if (process.Stopping || process.StopRequested || process.Members != 0 ||
